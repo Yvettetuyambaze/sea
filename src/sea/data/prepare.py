@@ -13,6 +13,7 @@ from .download import extract_ptbxl_from_zip
 
 
 def _safe_extract_zip(zip_path: Path, dest: Path) -> Path:
+    """Extract a zip archive into ``dest``."""
     dest.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path) as archive:
         archive.extractall(dest)
@@ -20,6 +21,7 @@ def _safe_extract_zip(zip_path: Path, dest: Path) -> Path:
 
 
 def _safe_extract_tar(path: Path, dest: Path) -> Path:
+    """Extract a tar archive into ``dest``."""
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(path) as archive:
         archive.extractall(dest)
@@ -27,6 +29,7 @@ def _safe_extract_tar(path: Path, dest: Path) -> Path:
 
 
 def prepare_ptbxl(src: Path, dest: Path) -> Path | None:
+    """Return the PTB-XL root, extracting the uploaded zip first if the waveforms are not there yet."""
     existing = find_ptbxl_root(dest) or find_ptbxl_root(src)
     if existing is not None and any(existing.glob("records100/**/*.dat")):
         return existing
@@ -38,6 +41,7 @@ def prepare_ptbxl(src: Path, dest: Path) -> Path | None:
 
 
 def prepare_chapman(src: Path, dest: Path) -> Path | None:
+    """Return the Chapman root, extracting the uploaded zip/tar if needed."""
     existing = find_chapman_root(dest) or find_chapman_root(src)
     if existing is not None:
         return existing
@@ -53,6 +57,10 @@ def prepare_chapman(src: Path, dest: Path) -> Path | None:
 
 
 def prepare_mimic(src: Path, dest: Path, cfg: dict | None = None, prefetch: bool = False) -> Path | None:
+    """Return the MIMIC-IV-ECG root: extract the tables, build the label index and pull the chosen waveforms.
+
+    Only the CSV tables and the selected subset are extracted from the large zip.
+    """
     from .mimic_io import (
         build_mimic_index,
         extract_mimic_subset_from_zip,
@@ -92,6 +100,11 @@ def prepare_uploads(
     cfg: dict,
     prefetch_mimic: bool = False,
 ) -> dict[str, str]:
+    """Unpack whatever was uploaded into ``src`` and record the dataset roots in ``cfg``.
+
+    Returns ``{dataset: root}`` for the datasets that were found and prints
+    which ones are still missing.
+    """
     src = Path(src)
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
@@ -127,6 +140,7 @@ def prepare_uploads(
 
 
 def write_runtime_yaml(cfg: dict, path: Path) -> Path:
+    """Save the updated config (usually to the git-ignored ``configs/runtime.yaml``)."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")

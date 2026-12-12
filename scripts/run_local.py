@@ -12,6 +12,7 @@ from pathlib import Path
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
+# Make the local ``sea`` package importable without installing it.
 sys.path.insert(0, str(ROOT / "src"))
 PY = sys.executable
 
@@ -21,6 +22,7 @@ from sea.viz import plot_pipeline_board, write_html_index
 
 
 def write_status(payload: dict) -> None:
+    """Save ``results/local_status.json`` and redraw the pipeline status figure."""
     path = ROOT / "results" / "local_status.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     payload["updated_utc"] = datetime.now(timezone.utc).isoformat()
@@ -33,6 +35,7 @@ def write_status(payload: dict) -> None:
 
 
 def run(cmd: list[str]) -> None:
+    """Run one of the other scripts as a subprocess; print the command if it fails."""
     print("\n==>", " ".join(cmd), flush=True)
     try:
         subprocess.run(cmd, check=True, cwd=ROOT)
@@ -42,6 +45,12 @@ def run(cmd: list[str]) -> None:
 
 
 def main() -> None:
+    """Run the whole local pipeline with ``configs/local.yaml``.
+
+    Steps 1-8 match the boxes in the pipeline figure: download PTB-XL, M2
+    benchmark (steps 2-5), SNOMED source model (6), OOD evaluation and
+    adaptation for each target (7-8). ``--skip-*`` flags restart part-way.
+    """
     import argparse
 
     parser = argparse.ArgumentParser()
@@ -56,6 +65,7 @@ def main() -> None:
 
     cfg_path = str(ROOT / "configs/local.yaml")
     cfg = load_config(cfg_path).raw
+    # Use whichever targets are already on disk (default: both).
     targets = []
     chapman_root = Path(cfg["datasets"]["chapman"]["root"])
     georgia_root = Path(cfg["datasets"]["georgia"]["root"])
@@ -93,6 +103,7 @@ def main() -> None:
 
     extra = ["--config", cfg_path]
     ckpt = ROOT / "results/checkpoints/ptbxl_snomed_shared.pt"
+    # Short path: source model already trained, go straight to OOD + adaptation.
     if args.skip_source:
         if not ckpt.exists():
             raise FileNotFoundError(f"Missing SNOMED checkpoint {ckpt}")

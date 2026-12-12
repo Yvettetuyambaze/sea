@@ -25,6 +25,8 @@ I am not reporting a credentialed hospital archive in this repository. The secon
 1. Train on PTB-XL.
 2. Test the same model, unadapted, on Chapman and on Georgia.
 3. Adapt with temperature scaling (one scalar on the logits) and linear probing (freeze the backbone, retrain the last layer) at 5, 10, 20, 30 and 50% of each target’s adaptation pool, 10 random repeats.
+4. Recompute PTB-XL test CIs by resampling **patients**, not recordings.
+5. Reverse the arrow: train on Chapman (random 70/10/20), then unadapted eval and the same TS / LP grid on PTB-XL and Georgia. Georgia as source is not in these scores yet.
 
 LoRA is Spring 2027. It is not in these scripts as a Fall method.
 
@@ -115,16 +117,18 @@ If a waveform later fails to load, the cache can write an all-zero window. On th
 
 ## Results in this repo
 
-In-distribution and unadapted transfer (macro-AUROC, 1,000 record-level bootstrap CIs):
+In-distribution and unadapted transfer (macro-AUROC, 1,000 bootstrap CIs). Chapman and Georgia CIs are record-level (one file name per ECG). PTB-XL fold 10 has 2,198 records from **1,904 patients**; I also resample patients.
 
-| Evaluation | Macro-AUROC | 95% CI |
-|---|---:|---|
-| PTB-XL superclasses (test fold 10, *n* = 2,198) | 0.912 | 0.905 – 0.920 |
-| PTB-XL, shared SNOMED heads (*n* = 2,198; TAb and LAD excluded) | 0.954 | 0.943 – 0.963 |
-| Unadapted → Chapman (*n* = 10,237) | 0.858 | 0.851 – 0.864 |
-| Unadapted → Georgia (*n* = 10,334) | 0.849 | 0.846 – 0.853 |
+| Evaluation | Macro-AUROC | Record 95% CI | Patient 95% CI |
+|---|---:|---|---|
+| PTB-XL superclasses (test fold 10) | 0.912 | 0.905 – 0.920 | 0.904 – 0.920 |
+| PTB-XL, shared SNOMED heads (TAb and LAD excluded) | 0.954 | 0.943 – 0.963 | 0.944 – 0.962 |
+| Unadapted → Chapman (*n* = 10,237) | 0.858 | 0.851 – 0.864 | — |
+| Unadapted → Georgia (*n* = 10,334) | 0.849 | 0.846 – 0.853 | — |
 
-Both target intervals exclude chance (0.5). The drop from 0.954 is about **0.10 AUROC** on each archive. Published Table 2 for this backbone on superclasses is about 0.92–0.93. My CPU run sits just under that point estimate; the upper CI (0.920) reaches the lower edge of the band.
+The patient draw barely moves the interval, because most people contribute one ECG to fold 10. Both target intervals exclude chance (0.5). The drop from 0.954 is about **0.10 AUROC** on each archive. Published Table 2 for this backbone on superclasses is about 0.92–0.93. My CPU run sits just under that point estimate; the upper CI (0.920) reaches the lower edge of the band.
+
+JSON: `results/eval/ptbxl_patient_bootstrap.json`. Figure: `results/figures/25_ptbxl_record_vs_patient_ci.png`.
 
 Mean linear-probing macro-AUROC over 10 repeats (temperature scaling stays at the unadapted number, as it should):
 
@@ -138,6 +142,72 @@ Mean linear-probing macro-AUROC over 10 repeats (temperature scaling stays at th
 | 50% | 0.951 | 0.924 |
 
 **P_min (AUROC) = 20%** on both targets. Temperature scaling only slightly improves Brier. ECE got worse.
+
+### Reverse: Chapman as source
+
+Chapman has TAb and LAD positives, so the source head is all ten labels (PTB-XL source could not learn those two). Split is a seeded random 70 / 10 / 20 (7,167 / 1,023 / 2,047), not official PTB-XL folds.
+
+| Evaluation | Macro-AUROC | 95% CI | *n* |
+|---|---:|---|---:|
+| Chapman ID | 0.969 | 0.962 – 0.975 | 2,047 |
+| Unadapted → PTB-XL (patient-level) | 0.940 | 0.937 – 0.943 | 21,799 rec / 18,869 pat |
+| Unadapted → Georgia | 0.912 | 0.909 – 0.916 | 10,334 |
+
+Drop from Chapman ID is **0.029** onto PTB-XL and **0.057** onto Georgia. The other direction (PTB-XL → Chapman) dropped about 0.10. The arrows are not the same.
+
+Mean linear-probing macro-AUROC, 10 repeats:
+
+| *P* | → PTB-XL LP | → Georgia LP |
+|---|---:|---:|
+| 0% (unadapted) | 0.941 | 0.911 |
+| 5% | 0.950 | 0.920 |
+| 10% | 0.952 | 0.927 |
+| 20% | 0.955 | 0.930 |
+| 30% | 0.957 | 0.932 |
+| 50% | 0.958 | 0.934 |
+
+**P_min (AUROC) = 5%** on both reverse targets. Temperature scaling again leaves AUROC unchanged. JSON: `results/eval/reverse_chapman.json`.
+
+### Three leads instead of twelve
+
+The Rwanda cohort below has only limb leads I, II and III, so I retrained the same backbone on PTB-XL with the other nine channels zeroed (`--leads I II III`). On the public archives that costs very little:
+
+| Test set | 12-lead | 3-lead |
+|---|---:|---:|
+| PTB-XL fold 10 (8 scored heads) | 0.954 | 0.951 |
+| Chapman | 0.858 | 0.836 |
+| Georgia | 0.849 | 0.842 |
+
+### Confidential target: CMU-RBC Rwanda cohort
+
+This cohort was collected by the Rwanda Biomedical Centre and CMU-Africa at Rwandan district hospitals with a Rijuven CardioSleeve (leads I, II, III recorded one after another, 500 Hz). **It is confidential and not publicly available.** No waveforms, file names, patient ids or per-patient outputs are in this repository; only the aggregate scores below.
+
+I score Batch 1 (633 patients with a final diagnosis). Diagnoses map to five shared heads: NSR, SB, STach, IAVB and PAC (from SVC). AF has one patient and is left unscored, so the macro-AUROC is over five heads. The three leads are not synchronous, so I never derive aVR/aVL/aVF from them; the other nine channels stay zero.
+
+| Unadapted → Rwanda (n = 633) | Macro-AUROC | 95% CI |
+|---|---:|---|
+| PTB-XL 12-lead | 0.564 | 0.500 – 0.622 |
+| PTB-XL 3-lead | 0.550 | 0.484 – 0.612 |
+| Chapman 12-lead | 0.587 | 0.533 – 0.639 |
+
+Mean linear-probing macro-AUROC, **30 repeats**, 190-patient hold-out (SD ≈ 0.06):
+
+| *P* | 3-lead LP | 12-lead LP |
+|---|---:|---:|
+| 0% (unadapted) | 0.551 | 0.566 |
+| 5% (22 patients) | 0.573 | 0.549 |
+| 10% | 0.586 | 0.553 |
+| 20% | 0.597 | 0.556 |
+| 30% | 0.608 | 0.570 |
+| 50% | 0.613 | 0.582 |
+
+Every step is inside the repeat noise, so I do not read a P_min from these. Linear probing on 5% did fix calibration on the 3-lead model (Brier 0.147 → 0.057, ECE 0.131 → 0.045). Two things explain most of the gap: the device low-pass filters the ECG far more than a hospital cart (lead II power above 15 Hz is about half of PTB-XL's), and the labels are noisy (even the device's own heart rate separates the SB label at only AUROC 0.77).
+
+```bash
+python scripts/eval_ood.py --checkpoint results/checkpoints/ptbxl_snomed_shared_3lead.pt --target rwanda --leads I II III --config configs/local.yaml
+python scripts/run_adaptation.py --checkpoint results/checkpoints/ptbxl_snomed_shared_3lead.pt --source ptbxl_3lead --target rwanda --leads I II III --reps 30 --config configs/local.yaml
+python scripts/summarize_rwanda.py
+```
 
 JSON scores: `results/eval/`. Figures: `results/figures/`. Checkpoints and caches stay on my machine.
 
@@ -201,6 +271,16 @@ python scripts/run_adaptation.py --checkpoint results/checkpoints/ptbxl_snomed_s
 
 Same commands with `--target georgia` for the second pair.
 
+Reverse the arrow (Chapman or Georgia as source). `--quick` is a wiring check: it writes `*_quick` checkpoints and JSON. Do not quote those numbers. Existing checkpoints and eval JSON are skipped unless you pass `--force`.
+
+```bash
+python scripts/eval_patient_bootstrap.py --config configs/local.yaml
+python scripts/run_reverse.py --source chapman --targets ptbxl georgia --config configs/local.yaml
+python scripts/run_reverse.py --source georgia --targets ptbxl chapman --config configs/local.yaml
+```
+
+Default eval bootstrap is **patient-level** when ids exist (PTB-XL `patient_id`). Chapman and Georgia have one recording per file name, so that draw matches the record draw. Pass nothing extra for that default. Record-level is `eval.bootstrap_level: record` in the YAML.
+
 Label counts, prevalence tests, and missing-value audit:
 
 ```bash
@@ -247,6 +327,7 @@ Write-ups stay in `docs/` on my machine. They are not on GitHub.
 ## What I have not claimed
 
 - A new architecture.
-- Reverse arrows (Chapman or Georgia as the source).
+- Georgia as the source. That driver is the same `scripts/run_reverse.py --source georgia`; those weights are not in this table yet.
 - A credentialed hospital target. The US numbers here are Georgia.
-- That 20% is a hospital sample-size rule. It is the first grid point where the next AUROC step falls under τ = 0.01, on this backbone and these two public targets.
+- A label budget for Rwanda. The Rwanda curves sit inside their repeat noise.
+- That 20% (or 5%) is a hospital sample-size rule. P_min is the first grid point where the next AUROC step falls under τ = 0.01, and it moved when I swapped the source.

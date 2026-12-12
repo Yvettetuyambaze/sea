@@ -13,12 +13,14 @@ from .labels import codes_to_multihot, report_text_to_snomed, shared_snomed_tabl
 
 
 def optional_credentials() -> tuple[str | None, str | None]:
+    """PhysioNet login from the environment, or (None, None) if not set."""
     user = os.environ.get("PHYSIONET_USER", "").strip() or None
     password = os.environ.get("PHYSIONET_PASSWORD", "").strip() or None
     return user, password
 
 
 def download_mimic_tables(root: Path) -> None:
+    """Download the two MIMIC-IV-ECG CSV tables (not the 34 GB waveform zip)."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     user, password = optional_credentials()
@@ -36,11 +38,19 @@ def download_mimic_tables(root: Path) -> None:
 
 
 def _local_waveform(root: Path, rel: str) -> bool:
+    """True if the WFDB files for ``rel`` are already on disk."""
     stem = root / rel
     return any(Path(str(stem) + ext).exists() for ext in (".hea", ".dat"))
 
 
 def build_mimic_index(root: Path, cfg: dict) -> list[str]:
+    """Label MIMIC ECGs from their machine reports and save a seeded subset to ``index.npz``.
+
+    Steps: join records with machine measurements, map report phrases to the
+    shared SNOMED labels, keep records with at least one label, then sample up
+    to ``max_records`` (preferring records whose waveforms are already local).
+    Report text stays in memory and is never written or printed.
+    """
     root = Path(root)
     if not (root / "record_list.csv").exists():
         from .discover import find_mimic_root
@@ -94,6 +104,7 @@ def build_mimic_index(root: Path, cfg: dict) -> list[str]:
 
 
 def download_mimic_iv_ecg(root: Path, cfg: dict, tables_only: bool = True) -> Path:
+    """Download tables, build the index and (only if streaming is off) the chosen waveforms."""
     root = Path(root)
     download_mimic_tables(root)
     rel_paths = build_mimic_index(root, cfg)
@@ -114,6 +125,7 @@ def download_mimic_iv_ecg(root: Path, cfg: dict, tables_only: bool = True) -> Pa
 
 
 def extract_mimic_tables_from_zip(zip_path: Path, dest: Path) -> Path:
+    """Copy just the two CSV tables out of the MIMIC zip."""
     import zipfile
 
     dest = Path(dest)

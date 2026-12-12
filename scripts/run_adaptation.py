@@ -1,8 +1,19 @@
 #!/usr/bin/env python
-"""Temperature Scaling and Linear Probing across P in {5,10,20,30,50}%.
+"""Temperature Scaling and Linear Probing across label budgets P in {5, 10, 20, 30, 50}%.
 
-Extracts frozen Chapman features once, then resumes from the CSV if present so a
-killed CPU job does not start over.
+For each Monte Carlo repeat:
+1. split the target into a fixed 30% test set and a 70% adaptation pool,
+2. score the unadapted model on the test set (baseline),
+3. for each P, draw P% of the pool, fit TS and LP on it, score on the test set.
+
+Frozen features are extracted once, so each linear probe only trains the head.
+Results are appended to ``results/adaptation/<source>_to_<target>.csv`` after
+every step, and a restarted job skips what is already in the CSV.
+
+Example::
+
+    python scripts/run_adaptation.py --checkpoint results/checkpoints/ptbxl_snomed_shared.pt \
+        --source ptbxl --target chapman
 """
 
 from __future__ import annotations
@@ -15,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
+# Make the local ``sea`` package importable without installing it.
 sys.path.insert(0, str(ROOT / "src"))
 
 from sea.adapt.linear_probe import fit_linear_probe_from_features, predict_head
@@ -28,6 +40,7 @@ from sea.viz import figure_dir, plot_adaptation_curves, write_html_index
 
 
 def _rows(source, target, method, P, metrics, rep):
+    """Long-format rows (one per metric) for the results CSV."""
     return [
         {
             "source": source,
@@ -43,12 +56,14 @@ def _rows(source, target, method, P, metrics, rep):
 
 
 def _done_keys(frame: pd.DataFrame) -> set[tuple]:
+    """Set of (rep, method, P) already in the CSV, used to resume a stopped run."""
     if frame.empty:
         return set()
     return set(zip(frame["rep"].astype(int), frame["method"], frame["P"].astype(int)))
 
 
 def _append(csv_path: Path, rows: list[dict]) -> pd.DataFrame:
+    """Append rows to the CSV right away so progress survives a crash."""
     new = pd.DataFrame(rows)
     if csv_path.exists():
         old = pd.read_csv(csv_path)
@@ -61,6 +76,7 @@ def _append(csv_path: Path, rows: list[dict]) -> pd.DataFrame:
 
 
 def main() -> None:
+    """Run the TS / LP label-budget experiment for one source checkpoint and target dataset."""
     parser = argparse.ArgumentParser()
     add_runtime_args(parser)
     parser.add_argument("--checkpoint", required=True)
@@ -88,6 +104,7 @@ def main() -> None:
     done = _done_keys(existing)
     print(f"resume: {len(done)} metric-rows already on disk at {csv_path}", flush=True)
 
+    # Bigger batches for the one-off feature extraction (no gradients needed).
     infer_cfg = {**cfg, "train": {**cfg["train"], "batch_size": max(32, int(cfg["train"]["batch_size"]))}}
     print(f"extracting frozen features for {n} {args.target} records on {device}...", flush=True)
     y_all, logits_all, feats_all = collect_logits_and_pooled_features(
@@ -98,6 +115,7 @@ def main() -> None:
     print(f"cached features {feats_all.shape} logits {logits_all.shape}", flush=True)
 
     for rep in range(reps):
+        # A different but reproducible split for every repeat.
         seed = cfg["seed"] + 1000 * rep
         adapt_idx, eval_idx = target_adapt_eval_split(n, seed, adapt_cfg["eval_fraction"])
         y_eval, logits_eval = y_all[eval_idx], logits_all[eval_idx]
@@ -117,11 +135,14 @@ def main() -> None:
                 print(f"rep={rep} P={P}% already done, skip", flush=True)
                 continue
 
+            # Draw P% of the adaptation pool (at least 8 records). Seed depends on rep and P,
+            # so the same subset is drawn again if the run is resumed.
             n_adapt = max(8, int(round(len(adapt_idx) * P / 100.0)))
             rng = np.random.default_rng(seed + P)
             take = rng.choice(adapt_idx, size=min(n_adapt, len(adapt_idx)), replace=False)
 
             if not ts_done:
+                # TS: fit one temperature on the labelled subset, apply it to the test logits.
                 temperature = fit_temperature(logits_all[take], y_all[take])
                 ts_metrics = metric_bundle(y_eval, apply_temperature(logits_eval, temperature), bins)
                 _append(csv_path, _rows(args.source, args.target, "temperature_scaling", P, ts_metrics, rep))
@@ -130,6 +151,7 @@ def main() -> None:
                 ts_metrics = {"macro_auroc": float("nan")}
 
             if not lp_done:
+                # LP: retrain the head on the subset's frozen features, starting from the source head.
                 probed = fit_linear_probe_from_features(
                     feats_all[take],
                     y_all[take],
@@ -148,6 +170,7 @@ def main() -> None:
                 flush=True,
             )
 
+    # All repeats done: summarise (delta M, P_min) and plot the curves.
     frame = pd.read_csv(csv_path)
     taus = {
         "macro_auroc": adapt_cfg["tau_auroc"],

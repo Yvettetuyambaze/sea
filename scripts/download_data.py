@@ -15,6 +15,7 @@ from sea.data.download import download_dataset
 
 
 def main() -> None:
+    """Download each requested dataset into the root set in the config (default data/<name>)."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=str(ROOT / "configs/default.yaml"))
     parser.add_argument(

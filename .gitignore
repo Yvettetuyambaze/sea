@@ -1,5 +1,8 @@
 # Waveforms and local copies (never redistribute)
 /data/
+# Dataset archives (e.g. the private Rwanda zip) must never be committed
+*.zip
+*.tar.gz
 
 # Writeups stay local
 /docs/
@@ -11,6 +14,8 @@
 !/results/figures/
 /results/eval/*
 !/results/eval/*.json
+/results/eval/*_quick*.json
+/results/figures/*_quick*
 *.log
 
 # PhysioNet credentials

@@ -23,6 +23,7 @@ GREY = "#7a7a7a"
 
 
 def save(fig: plt.Figure, name: str) -> Path:
+    """Save a figure into results/figures and close it."""
     path = FIG / name
     fig.tight_layout()
     fig.savefig(path, dpi=150, bbox_inches="tight")
@@ -32,11 +33,13 @@ def save(fig: plt.Figure, name: str) -> Path:
 
 
 def box(ax, x, y, w, h, text, color, fs=9):
+    """Draw a labelled rounded box (used for flow-chart style figures)."""
     ax.add_patch(plt.Rectangle((x, y), w, h, facecolor=color, edgecolor="#222", lw=0.8, zorder=2))
     ax.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=fs, color="white", zorder=3)
 
 
 def plot_waveform_steps() -> None:
+    """Flow chart of the waveform preprocessing steps."""
     fig, ax = plt.subplots(figsize=(11.4, 4.8))
     ax.set_xlim(0, 12)
     ax.set_ylim(0, 5.2)
@@ -69,6 +72,7 @@ def plot_waveform_steps() -> None:
 
 
 def plot_how_many_used() -> None:
+    """How many records of each dataset were used."""
     names = ["PTB-XL", "Chapman", "Georgia"]
     used = np.array([21799, 10237, 10334])
     skipped = np.array([0, 10, 10])
@@ -89,6 +93,7 @@ def plot_how_many_used() -> None:
 
 
 def plot_label_steps() -> None:
+    """Flow chart of the label harmonisation steps."""
     fig, ax = plt.subplots(figsize=(11.4, 5.4))
     ax.set_xlim(0, 12)
     ax.set_ylim(0, 7.4)
@@ -113,6 +118,7 @@ def plot_label_steps() -> None:
 
 
 def plot_splits() -> None:
+    """Train / val / test and adaptation-pool sizes per dataset."""
     fig, axes = plt.subplots(1, 2, figsize=(11.2, 4.4))
     ax = axes[0]
     labs = ["Train\nfolds 1–8", "Val\nfold 9", "Test\nfold 10"]
@@ -139,6 +145,7 @@ def plot_splits() -> None:
 
 
 def plot_kept_vs_dropped() -> None:
+    """How many label codes were kept vs dropped by the harmonisation."""
     fig, ax = plt.subplots(figsize=(8.6, 4.2))
     names = ["Chapman\nDx codes", "Georgia\nDx codes"]
     kept = [12475, 10707]
@@ -155,6 +162,7 @@ def plot_kept_vs_dropped() -> None:
 
 
 def plot_nan_audit(payload: dict) -> None:
+    """Table figure of the missing-value audit."""
     fig, ax = plt.subplots(figsize=(10.6, 4.6))
     ax.axis("off")
     ax.set_title("NaN / missing values after the rule", loc="left", fontsize=13)
@@ -193,6 +201,7 @@ def plot_nan_audit(payload: dict) -> None:
 
 
 def plot_example_from_cache() -> None:
+    """One preprocessed record taken from the signal cache."""
     path = ROOT / "results" / "cache" / "signals" / "ptbxl_fs100_t10.npy"
     if not path.exists():
         return
@@ -212,6 +221,7 @@ def plot_example_from_cache() -> None:
 
 
 def plot_js_bars() -> None:
+    """Bar chart of the label-distribution JS divergence between dataset pairs."""
     fig, ax = plt.subplots(figsize=(8.4, 3.8))
     labs = ["PTB-XL vs\nChapman", "PTB-XL vs\nGeorgia", "Chapman vs\nGeorgia"]
     vals = [0.267, 0.257, 0.048]
@@ -226,6 +236,7 @@ def plot_js_bars() -> None:
 
 
 def main() -> None:
+    """Write all preprocessing / dataset figures (17-24) for the slides."""
     payload = json.loads((ROOT / "results" / "eval" / "dataset_label_audit.json").read_text(encoding="utf-8"))
     plot_waveform_steps()
     plot_how_many_used()

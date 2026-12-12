@@ -1,3 +1,10 @@
+"""Train the source model (resnet1d_wang) and the helpers shared by evaluation code.
+
+Training uses BCE-with-logits (multi-label), AdamW, a cosine learning-rate
+schedule and early stopping on validation macro-AUROC. The best epoch is
+saved as ``<output_dir>/checkpoints/<tag>.pt``.
+"""
+
 from __future__ import annotations
 
 import json
@@ -15,6 +22,7 @@ from .models.resnet1d import resnet1d_wang
 
 
 def resolve_device(name: str = "auto") -> torch.device:
+    """Return the torch device: ``"auto"`` picks CUDA if available, else CPU."""
     if name != "auto":
         return torch.device(name)
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -27,6 +35,7 @@ def make_loader(
     shuffle: bool = False,
     drop_last: bool = False,
 ) -> DataLoader:
+    """Build a DataLoader over ``dataset[indices]`` using the batch size from the config."""
     train_cfg = cfg["train"]
     device = resolve_device(cfg.get("device", "auto"))
     return DataLoader(
@@ -40,6 +49,7 @@ def make_loader(
 
 
 def collect_logits(model: nn.Module, loader: DataLoader, device: torch.device) -> tuple[np.ndarray, np.ndarray]:
+    """Run the model in eval mode over ``loader`` and return ``(y_true, logits)`` as numpy arrays."""
     model.eval()
     logits_all, y_all = [], []
     with torch.no_grad():
@@ -55,7 +65,13 @@ def collect_logits_and_pooled_features(
     loader: DataLoader,
     device: torch.device,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """One eval pass: labels, source logits, and frozen concat-pool features."""
+    """One eval pass that returns labels, source logits and frozen pooled features.
+
+    The pooled features (input to the final BN + dropout + linear layer) are
+    cached so that linear probing can be repeated many times on the target
+    without running the ResNet again. The logits are computed through the same
+    head layers, so they match ``model(x)`` exactly.
+    """
     model.eval()
     y_all, logits_all, feats_all = [], [], []
     with torch.no_grad():
@@ -78,6 +94,11 @@ def train_one_model(
     out_dir: Path,
     tag: str,
 ) -> dict[str, Any]:
+    """Train resnet1d_wang on ``train_idx`` and keep the epoch with the best validation AUROC.
+
+    Returns a summary dict (best AUROC, checkpoint path, per-epoch history) and
+    also writes it to ``<tag>_train.json`` plus a training-curve figure.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     device = resolve_device(cfg.get("device", "auto"))
     train_cfg = cfg["train"]
@@ -88,6 +109,7 @@ def train_one_model(
         dropout=cfg["model"]["dropout"],
     ).to(device)
 
+    # Shuffle only the training data; validation order does not matter.
     train_loader = make_loader(dataset, train_idx, cfg, shuffle=True)
     val_loader = make_loader(dataset, val_idx, cfg, shuffle=False)
 
@@ -97,8 +119,10 @@ def train_one_model(
     neg = len(y_train) - pos
     pos_weight = torch.tensor(np.clip(neg / np.clip(pos, 1, None), 1.0, 20.0), dtype=torch.float32, device=device)
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+    # AdamW + cosine decay over the planned number of epochs.
     optimizer = torch.optim.AdamW(model.parameters(), lr=train_cfg["lr"], weight_decay=train_cfg["weight_decay"])
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=train_cfg["epochs"])
+    # Mixed precision (AMP) on GPU only; on CPU the scaler is a no-op.
     scaler = torch.amp.GradScaler("cuda", enabled=train_cfg.get("amp", True) and device.type == "cuda")
 
     best_auroc = -1.0
@@ -129,6 +153,7 @@ def train_one_model(
             progress.set_postfix(loss=f"{running / max(n_seen, 1):.4f}")
         scheduler.step()
 
+        # End of epoch: score on the validation split.
         y_val, logits_val = collect_logits(model, val_loader, device)
         metrics = metric_bundle(y_val, logits_val, n_bins=cfg["eval"]["ece_bins"])
         metrics["epoch"] = epoch
@@ -136,6 +161,8 @@ def train_one_model(
         history.append(metrics)
         print(f"{tag} epoch {epoch}: val AUROC={metrics['macro_auroc']:.4f} brier={metrics['brier']:.4f} ece={metrics['ece']:.4f}")
 
+        # Keep the checkpoint with the best validation AUROC; stop early if it has
+        # not improved for `early_stop_patience` epochs.
         if metrics["macro_auroc"] > best_auroc:
             best_auroc = metrics["macro_auroc"]
             patience = 0
@@ -158,6 +185,7 @@ def train_one_model(
     summary = {"best_val_auroc": best_auroc, "checkpoint": str(best_path), "history": history}
     (out_dir / f"{tag}_train.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     try:
+        # Plotting is optional: a missing matplotlib backend should not fail training.
         from .viz import plot_training_history
 
         plot_training_history(
@@ -171,6 +199,7 @@ def train_one_model(
 
 
 def load_trained_model(checkpoint: Path, cfg: dict[str, Any], device: torch.device | None = None) -> nn.Module:
+    """Rebuild resnet1d_wang and load weights from a checkpoint written by ``train_one_model``."""
     device = device or resolve_device(cfg.get("device", "auto"))
     payload = torch.load(checkpoint, map_location=device, weights_only=False)
     model = resnet1d_wang(

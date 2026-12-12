@@ -15,6 +15,7 @@ from sea.data.prepare import prepare_uploads
 
 
 def main() -> None:
+    """Find the uploaded archives in ``--src``, unpack them into ``--dst`` and save the paths."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--src", required=True, help="Folder with zips or extracted PhysioNet datasets")
     parser.add_argument("--dst", default=str(ROOT / "data"))

@@ -20,7 +20,13 @@ def fit_linear_probe(
     adapt_idx: np.ndarray,
     cfg: dict[str, Any],
 ) -> ResNet1dWang:
+    """Copy the model, freeze the backbone and retrain only the head on ``adapt_idx``.
+
+    This version runs the full ResNet forward every step. The faster
+    ``fit_linear_probe_from_features`` does the same on cached features.
+    """
     device = resolve_device(cfg.get("device", "auto"))
+    # Work on a copy so the original source model is never modified.
     probed = deepcopy(model).to(device)
     probed.freeze_backbone()
     for param in probed.head.parameters():
@@ -34,11 +40,13 @@ def fit_linear_probe(
         adapt_idx,
         cfg,
         shuffle=True,
+        # Avoid a final batch of 1, which BatchNorm cannot handle in train mode.
         drop_last=len(adapt_idx) > batch_size,
     )
     y_adapt = dataset.labels[adapt_idx]
     pos = y_adapt.sum(axis=0)
     neg = len(y_adapt) - pos
+    # Up-weight rare positive labels (ratio neg/pos, capped at 20), as in source training.
     pos_weight = torch.tensor(np.clip(neg / np.clip(pos, 1, None), 1.0, 20.0), dtype=torch.float32, device=device)
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
     optimizer = torch.optim.AdamW(
@@ -49,6 +57,7 @@ def fit_linear_probe(
 
     epochs = adapt_cfg["linear_probe_epochs"]
     probed.train()
+    # probed.train() above switched the frozen layers back to train mode; re-freeze them so their BatchNorm stats stay fixed.
     probed.freeze_backbone()
     for _ in range(epochs):
         for x, y in loader:
@@ -74,6 +83,7 @@ class _HeadOnFeatures(nn.Module):
         self.fc = nn.Linear(in_features, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        """Apply BN -> dropout -> linear to pooled features."""
         return self.fc(self.drop(self.bn(x)))
 
 
@@ -83,7 +93,11 @@ def fit_linear_probe_from_features(
     cfg: dict[str, Any],
     init_head: nn.Module | None = None,
 ) -> _HeadOnFeatures:
-    """Retrain the classification head on cached frozen features (no ResNet forwards)."""
+    """Retrain the classification head on cached frozen features (no ResNet forwards).
+
+    ``init_head`` (the source model's head) can be used as the starting point,
+    so the probe begins from the pretrained weights instead of from scratch.
+    """
     device = resolve_device(cfg.get("device", "auto"))
     feats = torch.as_tensor(features, dtype=torch.float32)
     y = torch.as_tensor(labels, dtype=torch.float32)
@@ -93,6 +107,7 @@ def fit_linear_probe_from_features(
         head.fc.load_state_dict(init_head.fc.state_dict())
 
     adapt_cfg = cfg["adaptation"]
+    # Small budgets (e.g. 22 Rwanda patients) can be smaller than one batch.
     batch_size = max(2, min(int(cfg["train"]["batch_size"]), len(feats)))
     pos = labels.sum(axis=0)
     neg = len(labels) - pos
@@ -106,6 +121,7 @@ def fit_linear_probe_from_features(
         order = torch.randperm(n)
         for start in range(0, n, batch_size):
             idx = order[start : start + batch_size]
+            # BatchNorm needs at least 2 samples per batch in train mode.
             if idx.numel() < 2:
                 continue
             xb = feats[idx].to(device)
@@ -119,6 +135,7 @@ def fit_linear_probe_from_features(
 
 
 def predict_head(head: nn.Module, features: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
+    """Logits from a probed head on cached features."""
     device = resolve_device(cfg.get("device", "auto"))
     head.eval()
     with torch.no_grad():
@@ -126,6 +143,7 @@ def predict_head(head: nn.Module, features: np.ndarray, cfg: dict[str, Any]) -> 
 
 
 def probe_logits(model: ResNet1dWang, dataset: ECGDataset, indices: np.ndarray, cfg: dict[str, Any]) -> np.ndarray:
+    """Logits from a full (probed) model on ``dataset[indices]``."""
     device = resolve_device(cfg.get("device", "auto"))
     loader = make_loader(dataset, indices, cfg, shuffle=False)
     _, logits = collect_logits(model, loader, device)

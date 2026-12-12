@@ -1,3 +1,17 @@
+"""Dataset readers and splits for PTB-XL, Chapman, Georgia, MIMIC-IV-ECG and the Rwanda cohort.
+
+Each ``load_*`` function returns an ``ECGBundle``: record paths, a multi-hot
+label matrix, label names, optional PTB-XL folds and metadata (incl. patient
+ids for the patient-level bootstrap). ``make_dataset`` then wraps a bundle in a
+PyTorch dataset that yields preprocessed (12, 1000) tensors.
+
+Flow used by every script::
+
+    bundle  = load_bundle("ptbxl", cfg, "snomed_shared")
+    dataset = make_dataset(bundle, cfg)      # cached arrays + optional lead mask
+    splits  = source_splits(bundle, cfg)     # train / val / test indices
+"""
+
 from __future__ import annotations
 
 import ast
@@ -16,6 +30,7 @@ from .labels import (
     SUPERCLASS_LABELS,
     CHAPMAN_RHYTHM_TO_SNOMED,
     codes_to_multihot,
+    rwanda_diagnosis_to_snomed,
     scp_dict_to_snomed,
     scp_dict_to_superclasses,
     shared_snomed_table,
@@ -25,6 +40,17 @@ from .preprocess import STANDARD_LEADS, prepare_record
 
 @dataclass
 class ECGBundle:
+    """Everything known about one dataset before any waveform is read.
+
+    Attributes:
+        name: dataset key ("ptbxl", "chapman", "georgia", "rwanda", ...).
+        task: "snomed_shared" (10 shared labels) or "superclass" (PTB-XL only).
+        records: path to each record (a WFDB stem, CSV file or patient folder).
+        labels: (n_records, n_labels) 0/1 matrix.
+        label_names: column names of ``labels``.
+        folds: PTB-XL ``strat_fold`` (1-10), or None for other datasets.
+        meta: extra info, e.g. ``patient_ids`` used by the patient bootstrap.
+    """
     name: str
     task: str
     records: list[str]
@@ -35,6 +61,11 @@ class ECGBundle:
 
 
 class ECGDataset(Dataset):
+    """Lazy dataset: reads and preprocesses one record from disk on every access.
+
+    Slow for training, so ``make_dataset`` normally builds an array cache first
+    (see ``cache.py``) and only falls back to this class when caching is off.
+    """
     def __init__(
         self,
         paths: list[str],
@@ -57,6 +88,7 @@ class ECGDataset(Dataset):
         return len(self.paths)
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return ``(x, y)``: x is a (12, target_fs * duration) float tensor, y the label vector."""
         signal, fields = _read_waveform(
             self.paths[idx],
             self.rel_paths[idx],
@@ -68,6 +100,7 @@ class ECGDataset(Dataset):
 
 
 def make_lazy_dataset(bundle: ECGBundle, cfg: dict[str, Any]) -> ECGDataset:
+    """Build an ``ECGDataset`` from a bundle using the signal settings in the config."""
     return ECGDataset(
         bundle.records,
         bundle.labels,
@@ -79,15 +112,50 @@ def make_lazy_dataset(bundle: ECGBundle, cfg: dict[str, Any]) -> ECGDataset:
     )
 
 
+class LeadMaskDataset(Dataset):
+    """Zero every channel not in ``keep``, so a 12-input model sees only those leads."""
+
+    def __init__(self, base, keep: list[str]):
+        self.base = base
+        self.labels = base.labels
+        # Shape (12, 1): 1 for kept leads, 0 otherwise; broadcasts over time.
+        self.mask = torch.tensor([1.0 if lead in keep else 0.0 for lead in STANDARD_LEADS]).view(-1, 1)
+
+    def __len__(self) -> int:
+        return len(self.base)
+
+    def __getitem__(self, idx: int):
+        x, y = self.base[idx]
+        return x * self.mask, y
+
+
+def keep_leads(cfg: dict[str, Any]) -> list[str] | None:
+    """Leads to keep from ``signal.keep_leads`` (e.g. ["I", "II", "III"]), or None for all 12."""
+    keep = (cfg.get("signal") or {}).get("keep_leads")
+    if not keep or len(keep) >= len(STANDARD_LEADS):
+        return None
+    return [str(k) for k in keep]
+
+
 def make_dataset(bundle: ECGBundle, cfg: dict[str, Any]):
+    """Turn a bundle into the dataset used for training/evaluation.
+
+    1. Use the cached signal array if enabled (much faster), else read lazily.
+    2. If ``keep_leads`` is set, wrap it so all other leads are zeroed. This is
+       how the 3-lead (I, II, III) experiments reuse the same 12-input model.
+    """
     if cfg.get("cache", {}).get("signals", True):
         from .cache import materialize_dataset
 
-        return materialize_dataset(bundle, cfg)
-    return make_lazy_dataset(bundle, cfg)
+        dataset = materialize_dataset(bundle, cfg)
+    else:
+        dataset = make_lazy_dataset(bundle, cfg)
+    keep = keep_leads(cfg)
+    return LeadMaskDataset(dataset, keep) if keep else dataset
 
 
 def _local_record_stem(path: str) -> Path | None:
+    """Find a record on disk: return the WFDB stem (no extension) or the CSV path, else None."""
     raw = Path(path)
     candidates = [
         Path(str(path) + ".hea"),
@@ -103,6 +171,12 @@ def _local_record_stem(path: str) -> Path | None:
 
 
 def _read_csv_ecg(path: Path) -> tuple[np.ndarray, dict[str, Any]]:
+    """Read a Chapman (Zheng et al.) CSV file. Returns (samples, leads) and its header fields.
+
+    The files are 500 Hz. If the table is stored leads-by-samples it is
+    transposed. Lead names come from the header row when it has 12 named
+    columns; otherwise standard lead order is assumed.
+    """
     frame = pd.read_csv(path, header=None)
     if frame.shape[1] == 1:
         frame = pd.read_csv(path)
@@ -113,7 +187,51 @@ def _read_csv_ecg(path: Path) -> tuple[np.ndarray, dict[str, Any]]:
     return values, {"sig_name": [str(n) for n in names[: values.shape[1]]], "fs": 500.0}
 
 
+# Rwanda CardioSleeve recordings: 500 Hz, limb leads I, II and III only.
+RWANDA_FS = 500.0
+RWANDA_LEADS = {"1": "I", "2": "II", "3": "III"}
+
+
+def _read_rwanda_patient(folder: Path) -> tuple[np.ndarray, dict[str, Any]]:
+    """Read one CMU-RBC patient folder (``*_L1.raw`` .. ``*_L3.raw``).
+
+    Each lead is a comma-separated text file at 500 Hz, recorded one after the
+    other on the CardioSleeve, so the three leads are not sample-synchronous.
+    I centre-crop each lead on its own and never derive aVR/aVL/aVF from them.
+    The nine other channels stay zero. A missing lead stays zero too.
+    """
+    import re
+
+    leads: dict[str, np.ndarray] = {}
+    for raw in folder.glob("*.raw"):
+        match = re.search(r"_L([123])\.raw$", raw.name, flags=re.IGNORECASE)
+        if not match:
+            continue
+        text = raw.read_text(encoding="utf-8", errors="ignore").replace("\n", ",")
+        values = np.array([float(v) for v in text.split(",") if v.strip()], dtype=np.float32)
+        if values.size:
+            leads[RWANDA_LEADS[match.group(1)]] = values
+    if not leads:
+        raise FileNotFoundError(f"No L1/L2/L3 .raw files in {folder}")
+    # Leads were recorded one after another and can differ in length; trim all to the shortest.
+    length = min(len(v) for v in leads.values())
+    out = np.zeros((length, len(STANDARD_LEADS)), dtype=np.float32)
+    for name, values in leads.items():
+        start = (len(values) - length) // 2
+        out[:, STANDARD_LEADS.index(name)] = values[start : start + length]
+    return out, {"sig_name": list(STANDARD_LEADS), "fs": RWANDA_FS}
+
+
 def _read_waveform(path: str, rel: str, pn_dir: str | None, cache_root: Path | None):
+    """Read one record from whatever format it is stored in.
+
+    * a folder -> Rwanda patient (three .raw lead files)
+    * a local CSV -> Chapman (Zheng) format
+    * a local WFDB record -> PTB-XL / Chapman / Georgia (``wfdb.rdsamp``)
+    * otherwise -> stream from PhysioNet (MIMIC), caching the files if possible
+    """
+    if Path(path).is_dir():
+        return _read_rwanda_patient(Path(path))
     local = _local_record_stem(path)
     if local is not None:
         if local.suffix == ".csv" or Path(str(local) + ".csv").exists():
@@ -138,17 +256,22 @@ def _read_waveform(path: str, rel: str, pn_dir: str | None, cache_root: Path | N
 
 
 def load_bundle(name: str, cfg: dict[str, Any], task: str) -> ECGBundle:
+    """Entry point: load dataset ``name`` for ``task`` using the paths in ``cfg``."""
     name = name.lower()
     if name == "ptbxl":
         return load_ptbxl(_resolve_ptbxl(Path(cfg["datasets"]["ptbxl"]["root"])), cfg, task)
     if name == "mimic":
         return load_mimic(_resolve_mimic(Path(cfg["datasets"]["mimic"]["root"])), cfg, task)
+    if name == "rwanda":
+        return load_rwanda(Path(cfg["datasets"]["rwanda"]["root"]), cfg, task)
     if name not in cfg["datasets"]:
         raise ValueError(f"Unknown dataset {name}")
+    # Chapman, Georgia and other PhysioNet/CinC folders share one loader.
     return load_challenge_dir(name, _resolve_challenge_root(Path(cfg["datasets"][name]["root"])), cfg, task)
 
 
 def _resolve_ptbxl(root: Path) -> Path:
+    """Find the folder that contains ``ptbxl_database.csv`` (also checks one level up)."""
     found = find_ptbxl_root(root) if root.exists() else None
     if found is None and root.exists():
         found = find_ptbxl_root(root.parent)
@@ -161,6 +284,7 @@ def _resolve_ptbxl(root: Path) -> Path:
 
 
 def _resolve_mimic(root: Path) -> Path:
+    """Find the folder that contains the MIMIC-IV-ECG tables (also checks one level up)."""
     found = find_mimic_root(root) if root.exists() else None
     if found is None and root.exists():
         found = find_mimic_root(root.parent)
@@ -173,6 +297,7 @@ def _resolve_mimic(root: Path) -> Path:
 
 
 def _resolve_chapman(root: Path) -> Path:
+    """Alias of ``_resolve_challenge_root`` (Chapman uses the same folder rules)."""
     return _resolve_challenge_root(root)
 
 
@@ -194,6 +319,7 @@ def _resolve_challenge_root(root: Path) -> Path:
 
 
 def _record_has_waveform(path: str) -> bool:
+    """True if any supported waveform file exists for this record path."""
     stem = Path(path)
     return any(
         candidate.exists()
@@ -210,10 +336,18 @@ def _record_has_waveform(path: str) -> bool:
 
 
 def load_ptbxl(root: Path, cfg: dict[str, Any], task: str) -> ECGBundle:
+    """Load PTB-XL (21,799 ECGs) with either the 5 superclasses or the 10 shared SNOMED labels.
+
+    Only records whose waveform file is present locally are kept. ``folds``
+    holds ``strat_fold`` so the official 1-8 / 9 / 10 split can be used, and
+    ``meta["patient_ids"]`` lets the bootstrap resample whole patients.
+    """
     root = Path(root)
     db = pd.read_csv(root / "ptbxl_database.csv", index_col="ecg_id")
+    # scp_codes is stored as a string like "{'NORM': 100.0}"; parse it into a dict.
     db.scp_codes = db.scp_codes.apply(ast.literal_eval)
     sampling_rate = int(cfg["datasets"]["ptbxl"].get("sampling_rate", 100))
+    # filename_lr = 100 Hz records, filename_hr = 500 Hz records.
     file_col = "filename_lr" if sampling_rate == 100 else "filename_hr"
     paths = [str(root / p) for p in db[file_col].tolist()]
     present = np.array([_record_has_waveform(p) for p in paths], dtype=bool)
@@ -224,7 +358,10 @@ def load_ptbxl(root: Path, cfg: dict[str, Any], task: str) -> ECGBundle:
         db = db.loc[present].copy()
         paths = [p for p, keep in zip(paths, present) if keep]
     folds = db["strat_fold"].to_numpy()
+    patient_ids = db["patient_id"].to_numpy() if "patient_id" in db.columns else np.arange(len(db))
+    meta = {"n": len(paths), "root": str(root), "patient_ids": patient_ids}
 
+    # Map each SCP statement to its diagnostic superclass (NORM, MI, STTC, CD, HYP).
     if task == "superclass":
         agg = pd.read_csv(root / "scp_statements.csv", index_col=0)
         agg = agg[agg.diagnostic == 1]
@@ -235,19 +372,27 @@ def load_ptbxl(root: Path, cfg: dict[str, Any], task: str) -> ECGBundle:
             for cls in classes:
                 if cls in SUPERCLASS_LABELS:
                     y[i, SUPERCLASS_LABELS.index(cls)] = 1.0
-        return ECGBundle("ptbxl", task, paths, y, SUPERCLASS_LABELS, folds, {"n": len(paths), "root": str(root)})
+        return ECGBundle("ptbxl", task, paths, y, SUPERCLASS_LABELS, folds, meta)
 
+    # Map SCP statements to SNOMED codes, then to the shared label columns.
     if task == "snomed_shared":
         rows = shared_snomed_table(cfg)
         y = np.zeros((len(db), len(rows)), dtype=np.float32)
         for i, codes in enumerate(db.scp_codes):
             y[i] = codes_to_multihot(scp_dict_to_snomed(codes), rows)
-        return ECGBundle("ptbxl", task, paths, y, [r["name"] for r in rows], folds, {"n": len(paths), "root": str(root)})
+        return ECGBundle("ptbxl", task, paths, y, [r["name"] for r in rows], folds, meta)
 
     raise ValueError(f"Unsupported PTB-XL task: {task}")
 
 
 def load_challenge_dir(name: str, root: Path, cfg: dict[str, Any], task: str) -> ECGBundle:
+    """Load a PhysioNet/CinC 2020-2021 style folder (Chapman, Georgia, ...).
+
+    Labels come from the ``Dx:`` line of each WFDB header. If the folder is the
+    original Zheng et al. Chapman release (CSV files + Diagnostics table) it is
+    handed to ``load_chapman_zheng`` instead. Each record is treated as its own
+    patient because these datasets have one ECG per patient.
+    """
     if task != "snomed_shared":
         raise ValueError(f"{name} currently supports task=snomed_shared only")
     root = Path(root)
@@ -265,6 +410,7 @@ def load_challenge_dir(name: str, root: Path, cfg: dict[str, Any], task: str) ->
         record = str(hea.with_suffix(""))
         if not (Path(record + ".mat").exists() or Path(record + ".dat").exists() or hea.with_suffix(".mat").exists()):
             continue
+        # Some headers in the public archives are truncated; skip those instead of crashing.
         header = _safe_rdheader(record)
         if header is None:
             skipped += 1
@@ -278,10 +424,20 @@ def load_challenge_dir(name: str, root: Path, cfg: dict[str, Any], task: str) ->
         raise FileNotFoundError(f"Found headers in {root} but no matching .mat/.dat waveforms")
     y = np.asarray(labels, dtype=np.float32)
     print(f"{name}: {len(paths)} WFDB records, label counts={y.sum(axis=0).astype(int).tolist()}")
-    return ECGBundle(name, task, paths, y, [r["name"] for r in rows], None, {"n": len(paths), "root": str(root)})
+    patient_ids = np.array([Path(p).name for p in paths])
+    return ECGBundle(
+        name,
+        task,
+        paths,
+        y,
+        [r["name"] for r in rows],
+        None,
+        {"n": len(paths), "root": str(root), "patient_ids": patient_ids},
+    )
 
 
 def _diagnostics_table(root: Path) -> pd.DataFrame | None:
+    """Return the Chapman Diagnostics table (xlsx or csv) if the folder has one, else None."""
     for name in ("Diagnostics.xlsx", "Diagnostics.csv", "diagnostics.csv", "Diagnostics.xls"):
         path = root / name
         if path.exists():
@@ -292,6 +448,10 @@ def _diagnostics_table(root: Path) -> pd.DataFrame | None:
 
 
 def load_chapman_zheng(name: str, root: Path, cfg: dict[str, Any], diag: pd.DataFrame, task: str) -> ECGBundle:
+    """Load the original Chapman-Shaoxing release (one CSV per ECG + Diagnostics table).
+
+    Only the rhythm column is mapped, via ``CHAPMAN_RHYTHM_TO_SNOMED``.
+    """
     rows = shared_snomed_table(cfg)
     file_col = next((c for c in diag.columns if str(c).lower() in {"filename", "file_name", "file"}), None)
     rhythm_col = next((c for c in diag.columns if str(c).lower() in {"rhythm", "rhythms"}), None)
@@ -323,7 +483,72 @@ def load_chapman_zheng(name: str, root: Path, cfg: dict[str, Any], diag: pd.Data
         raise FileNotFoundError(f"Chapman Diagnostics found at {root} but no ECG CSV files")
     y = np.asarray(labels, dtype=np.float32)
     print(f"{name}: {len(paths)} Zheng CSV records, label counts={y.sum(axis=0).astype(int).tolist()}")
-    return ECGBundle(name, task, paths, y, [r["name"] for r in rows], None, {"n": len(paths), "root": str(root), "format": "zheng_csv"})
+    patient_ids = np.array([Path(p).name for p in paths])
+    return ECGBundle(
+        name,
+        task,
+        paths,
+        y,
+        [r["name"] for r in rows],
+        None,
+        {"n": len(paths), "root": str(root), "format": "zheng_csv", "patient_ids": patient_ids},
+    )
+
+
+def load_rwanda(root: Path, cfg: dict[str, Any], task: str) -> ECGBundle:
+    """CMU-RBC Rwanda ECG cohort (Batch_1, the 633 patients with a Final Diagnosis).
+
+    Batch_2 has no diagnosis sheet in this release, so it is not scored.
+    One recording per patient, so the patient bootstrap equals the record bootstrap.
+    """
+    if task != "snomed_shared":
+        raise ValueError("rwanda supports task=snomed_shared only")
+    root = Path(root)
+    # Accept either the dataset root or its ECG sub-folder.
+    ecg = root / "ECG" if (root / "ECG").exists() else root
+    sheet = ecg / "Metadata_ECG_Data.xlsx"
+    if not sheet.exists():
+        raise FileNotFoundError(f"Rwanda metadata missing: {sheet}")
+    batch = ecg / str((cfg["datasets"]["rwanda"]).get("batch", "Batch_1"))
+    # One folder per patient, matched to the metadata sheet by lower-case patient id.
+    folders = {p.name.lower(): p for p in batch.iterdir() if p.is_dir()}
+    meta_df = pd.read_excel(sheet)
+    meta_df = meta_df[meta_df["Patient_ID"].notna()]
+    diag_col = next(c for c in meta_df.columns if str(c).strip().lower() == "final diagnosis")
+    rows = shared_snomed_table(cfg)
+    paths, labels, ids, ages, sexes, missing = [], [], [], [], [], 0
+    for _, row in meta_df.iterrows():
+        pid = str(row["Patient_ID"]).strip().lower()
+        folder = folders.get(pid)
+        if folder is None:
+            missing += 1
+            continue
+        paths.append(str(folder))
+        # Free-text diagnosis -> SNOMED codes -> 0/1 vector over the shared labels (see labels.py).
+        labels.append(codes_to_multihot(rwanda_diagnosis_to_snomed(row[diag_col]), rows))
+        ids.append(pid)
+        ages.append(row.get("Age"))
+        sexes.append(row.get("Gender"))
+    if missing:
+        print(f"rwanda: {missing} metadata rows had no waveform folder", flush=True)
+    y = np.asarray(labels, dtype=np.float32)
+    print(f"rwanda: {len(paths)} patients, label counts={y.sum(axis=0).astype(int).tolist()}")
+    return ECGBundle(
+        "rwanda",
+        task,
+        paths,
+        y,
+        [r["name"] for r in rows],
+        None,
+        {
+            "n": len(paths),
+            "root": str(root),
+            "format": "cmu_rbc_raw",
+            "patient_ids": np.array(ids),
+            "age": np.array(ages, dtype=object),
+            "sex": np.array(sexes, dtype=object),
+        },
+    )
 
 
 def load_mimic(root: Path, cfg: dict[str, Any], task: str) -> ECGBundle:
@@ -333,6 +558,7 @@ def load_mimic(root: Path, cfg: dict[str, Any], task: str) -> ECGBundle:
     root = Path(root)
     index_path = root / "index.npz"
     mimic_cfg = cfg.get("datasets", {}).get("mimic", {})
+    # PhysioNet project path used when waveforms are streamed instead of stored locally.
     pn_dir = mimic_cfg.get("pn_dir", "mimic-iv-ecg/1.0")
     if not index_path.exists():
         from .mimic_io import build_mimic_index
@@ -345,7 +571,9 @@ def load_mimic(root: Path, cfg: dict[str, Any], task: str) -> ECGBundle:
     names = [str(n) for n in payload["label_names"].tolist()]
     abs_paths = [str(root / p) for p in rel_paths]
     local_hits = sum(1 for p in abs_paths if _record_has_waveform(p))
+    # Stream only if streaming is allowed and fewer than half of the waveforms are on disk.
     stream = bool(mimic_cfg.get("stream", True)) and local_hits < max(8, int(0.5 * len(abs_paths)))
+    patient_ids = payload["subject_id"] if "subject_id" in payload.files else np.array(rel_paths)
     meta = {
         "n": len(abs_paths),
         "n_labelled_pool": int(payload["n_labelled_pool"][0]) if "n_labelled_pool" in payload.files else len(abs_paths),
@@ -355,11 +583,13 @@ def load_mimic(root: Path, cfg: dict[str, Any], task: str) -> ECGBundle:
         "pn_dir": pn_dir if stream else None,
         "stream": stream,
         "local_waveforms": local_hits,
+        "patient_ids": np.asarray(patient_ids),
     }
     print(f"MIMIC n={len(abs_paths)} local_waveforms={local_hits} stream={stream}")
     return ECGBundle("mimic", task, abs_paths, labels, names, None, meta)
 
 
+# Counter so only the first few unreadable headers are printed.
 _SKIPPED_HEADER_PRINTS = 0
 
 
@@ -376,6 +606,7 @@ def _safe_rdheader(record: str):
 
 
 def _header_snomed(header) -> list[str]:
+    """Pull SNOMED codes from a WFDB header comment like ``#Dx: 426783006,164889003``."""
     codes = []
     comments = list(getattr(header, "comments", []) or [])
     for line in comments:
@@ -388,8 +619,30 @@ def _header_snomed(header) -> list[str]:
     return codes
 
 
+def patient_groups(bundle: ECGBundle) -> np.ndarray:
+    """Patient id for every record (falls back to the record file name)."""
+    ids = (bundle.meta or {}).get("patient_ids")
+    if ids is not None:
+        return np.asarray(ids)
+    return np.array([Path(p).name for p in bundle.records])
+
+
+def resolve_eval_groups(bundle: ECGBundle, cfg: dict[str, Any]) -> np.ndarray | None:
+    """Patient/cluster ids for bootstrap, or None for a record-level draw."""
+    if (cfg.get("eval") or {}).get("bootstrap_level", "patient") != "patient":
+        return None
+    return patient_groups(bundle)
+
+
+def source_splits(bundle: ECGBundle, cfg: dict[str, Any]) -> dict[str, np.ndarray]:
+    """Official PTB-XL folds when present; otherwise a seeded random split."""
+    if bundle.folds is not None:
+        return official_ptbxl_splits(bundle)
+    return random_splits(len(bundle.records), cfg["seed"])
+
+
 def official_ptbxl_splits(bundle: ECGBundle) -> dict[str, np.ndarray]:
-    """Strodthoff folds: 1-8 train, 9 val, 10 test."""
+    """Strodthoff folds: 1-8 train, 9 val, 10 test (returns row indices)."""
     if bundle.folds is None:
         raise ValueError("Official PTB-XL splits require strat_fold")
     folds = bundle.folds
@@ -401,6 +654,7 @@ def official_ptbxl_splits(bundle: ECGBundle) -> dict[str, np.ndarray]:
 
 
 def random_splits(n: int, seed: int, val_frac: float = 0.1, test_frac: float = 0.2) -> dict[str, np.ndarray]:
+    """Seeded random split into train / val / test indices (default 70 / 10 / 20)."""
     rng = np.random.default_rng(seed)
     idx = rng.permutation(n)
     n_test = int(n * test_frac)
@@ -415,6 +669,12 @@ def random_splits(n: int, seed: int, val_frac: float = 0.1, test_frac: float = 0
 def target_adapt_eval_split(
     n: int, seed: int, eval_fraction: float
 ) -> tuple[np.ndarray, np.ndarray]:
+    """Split a target dataset into an adaptation pool and a fixed test set.
+
+    Returns ``(adapt_pool, eval_idx)``. ``eval_fraction`` is the share kept for
+    testing (0.3 in the config). The same seed gives the same split every run,
+    so all label budgets are scored on the same test patients.
+    """
     rng = np.random.default_rng(seed)
     idx = rng.permutation(n)
     n_eval = max(1, int(n * eval_fraction))
@@ -422,6 +682,7 @@ def target_adapt_eval_split(
 
 
 def maybe_quick_splits(splits: dict[str, np.ndarray], cfg: dict[str, Any]) -> dict[str, np.ndarray]:
+    """In ``--quick`` mode, keep only the first ``max_split`` indices of each split."""
     n = int((cfg.get("debug") or {}).get("max_split", 0) or 0)
     if n <= 0:
         return splits

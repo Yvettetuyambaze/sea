@@ -24,11 +24,13 @@ class ArrayECGDataset(Dataset):
         return len(self.labels)
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+        # Copy out of the memmap and replace any NaN/inf with 0 so training never sees NaN.
         x = np.nan_to_num(np.array(self.signals[idx], copy=True), nan=0.0, posinf=0.0, neginf=0.0)
         return torch.from_numpy(x), torch.from_numpy(self.labels[idx].copy())
 
 
 def cache_path(bundle: ECGBundle, cfg: dict[str, Any]) -> Path:
+    """Where the cached array lives, e.g. ``results/cache/signals/ptbxl_fs100_t10.npy``."""
     fs = int(cfg["signal"]["target_fs"])
     duration = int(cfg["signal"]["duration_sec"])
     root = Path(cfg.get("output_dir", "results")) / "cache" / "signals"
@@ -54,6 +56,7 @@ def materialize_dataset(bundle: ECGBundle, cfg: dict[str, Any]) -> ArrayECGDatas
     channels = int(cfg["signal"]["n_leads"])
     length = int(cfg["signal"]["target_fs"] * cfg["signal"]["duration_sec"])
     meta = path.with_suffix(".meta.npz")
+    # Reuse the cache only if it has the same number of records and window length.
     if path.exists() and meta.exists():
         payload = np.load(meta)
         if int(payload["n"][0]) == n and int(payload["length"][0]) == length:
@@ -71,12 +74,14 @@ def materialize_dataset(bundle: ECGBundle, cfg: dict[str, Any]) -> ArrayECGDatas
         cache_root=bundle.meta.get("cache_root"),
     )
     print(f"Building signal cache {path} (n={n}). First pass only.")
+    # Write straight to a memory-mapped .npy so large datasets do not need to fit in RAM.
     array = np.lib.format.open_memmap(path, mode="w+", dtype=np.float32, shape=(n, channels, length))
     failed = 0
     for i in tqdm(range(n), desc=f"cache {bundle.name}"):
         try:
             x, _ = lazy[i]
             array[i] = np.nan_to_num(x.numpy(), nan=0.0, posinf=0.0, neginf=0.0)
+        # A broken record becomes an all-zero window instead of stopping the whole run.
         except Exception:
             failed += 1
             array[i] = 0.0

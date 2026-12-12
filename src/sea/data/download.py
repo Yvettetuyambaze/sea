@@ -15,6 +15,7 @@ from pathlib import Path
 
 from tqdm import tqdm
 
+# PhysioNet download locations (public, no login except MIMIC).
 USER_AGENT = "sea-ecg-research/0.1 (academic; CMU-Africa 04-990)"
 PTBXL_BASE = "https://physionet.org/files/ptb-xl/1.0.3"
 CHALLENGE_BASE = "https://physionet.org/files/challenge-2021/1.0.3/training"
@@ -22,6 +23,7 @@ MIMIC_BASE = "https://physionet.org/files/mimic-iv-ecg/1.0"
 
 
 def physionet_credentials() -> tuple[str, str]:
+    """Read PhysioNet login from PHYSIONET_USER / PHYSIONET_PASSWORD (needed for MIMIC only)."""
     user = os.environ.get("PHYSIONET_USER", "").strip()
     password = os.environ.get("PHYSIONET_PASSWORD", "").strip()
     if not user or not password:
@@ -34,6 +36,7 @@ def physionet_credentials() -> tuple[str, str]:
 
 
 def _auth_opener(user: str | None = None, password: str | None = None):
+    """urllib opener, with HTTP basic auth for physionet.org when a user is given."""
     if not user:
         return urllib.request.build_opener()
     manager = urllib.request.HTTPPasswordMgrWithDefaultRealm()
@@ -42,6 +45,7 @@ def _auth_opener(user: str | None = None, password: str | None = None):
 
 
 def _open(url: str, user: str | None = None, password: str | None = None):
+    """Open a URL with the project user agent and a 3-minute timeout."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     return _auth_opener(user, password).open(req, timeout=180)
 
@@ -53,6 +57,11 @@ def download_file(
     user: str | None = None,
     password: str | None = None,
 ) -> Path:
+    """Download one file to ``dest`` (skipped if it already exists and is non-empty).
+
+    Uses curl when available (more robust retries), otherwise urllib writing to
+    a ``.part`` file that is renamed when complete.
+    """
     dest.parent.mkdir(parents=True, exist_ok=True)
     if skip_existing and dest.exists() and dest.stat().st_size > 0:
         return dest
@@ -67,6 +76,7 @@ def download_file(
 
 
 def _read_text(url: str) -> str:
+    """Fetch a small text file (e.g. a RECORDS list), retrying up to 5 times with curl."""
     curl = shutil.which("curl.exe") or shutil.which("curl")
     if curl:
         last_error = None
@@ -97,6 +107,7 @@ def _read_text(url: str) -> str:
 
 
 def download_ptbxl(root: Path) -> Path:
+    """Download the PTB-XL tables and every 100 Hz record file by file."""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     for name in ("ptbxl_database.csv", "scp_statements.csv"):
@@ -119,6 +130,7 @@ def _download_many(
     user: str | None = None,
     password: str | None = None,
 ) -> None:
+    """Download many (url, dest) pairs in parallel threads, skipping files already present."""
     pending = [(url, dest) for url, dest in jobs if not (dest.exists() and dest.stat().st_size > 0)]
     if not pending:
         print(f"{desc}: already present ({len(jobs)} files)")
@@ -132,6 +144,7 @@ def _download_many(
 
 
 def maybe_gunzip(path: Path) -> Path:
+    """Unzip a ``.gz`` file next to itself and return the unzipped path."""
     if path.suffix != ".gz":
         return path
     out = path.with_suffix("")
@@ -141,6 +154,7 @@ def maybe_gunzip(path: Path) -> Path:
     return out
 
 
+# Where each dataset comes from: the official PTB-XL release or a CinC 2021 training subset.
 DATASET_SOURCES = {
     "ptbxl": ("official", PTBXL_BASE),
     "chapman": ("challenge-2021", "chapman_shaoxing"),
@@ -187,6 +201,7 @@ def extract_ptbxl_from_zip(zip_path: Path, root: Path) -> Path:
 
 
 def _ptbxl_extract_complete(root: Path) -> bool:
+    """True when the tables exist and at least 98% of the 100 Hz waveforms are on disk."""
     csv_path = root / "ptbxl_database.csv"
     if not csv_path.exists() or not (root / "scp_statements.csv").exists():
         return False
@@ -218,6 +233,7 @@ def _download_with_progress(
     user: str | None = None,
     password: str | None = None,
 ) -> Path:
+    """Download a single (large) file with a progress bar."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     curl = shutil.which("curl.exe") or shutil.which("curl")
     if curl:
@@ -248,6 +264,7 @@ def _curl_download(
     user: str | None,
     password: str | None,
 ) -> Path:
+    """Download one file with curl (follows redirects, retries on errors)."""
     tmp = dest.with_suffix(dest.suffix + ".part")
     cmd = [
         curl,
@@ -292,6 +309,7 @@ def download_challenge_subset(name: str, dest: Path) -> Path:
 
 
 def _list_groups(base: str) -> list[str]:
+    """List the g1, g2, ... sub-folders of a CinC 2021 subset from its index page."""
     try:
         html = _read_text(base + "/")
     except Exception:
@@ -313,6 +331,7 @@ def _list_groups(base: str) -> list[str]:
 
 
 def download_dataset(name: str, dest: Path, cfg: dict | None = None, tables_only: bool = True) -> Path:
+    """Download dataset ``name`` into ``dest`` (PTB-XL, a CinC 2021 subset or MIMIC tables)."""
     name = name.lower()
     if name == "ptbxl":
         try:

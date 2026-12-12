@@ -56,6 +56,36 @@ CHAPMAN_RHYTHM_TO_SNOMED: dict[str, str] = {
     "AT": "270492004",
 }
 
+# CMU-RBC Rwanda "Final Diagnosis" strings -> shared SNOMED.
+# Components are split on "+". IVCD, PVC, Mobitz II and "Undetermined" have no
+# shared head, so they contribute nothing (the record stays, with zeros).
+# AF is deliberately absent: one AFib patient in 633 cannot give a stable AUROC,
+# so that head is left with no positives and drops out of the macro average.
+RWANDA_COMPONENT_TO_SNOMED: dict[str, str] = {
+    "nsr": "426783006",
+    "sinbrady": "426177001",
+    "sintachy": "427084000",
+    "1degr.avblock": "270492004",
+    "svc": "284470004",  # premature supraventricular contraction, scored as PAC
+}
+
+
+def rwanda_diagnosis_to_snomed(text: str) -> list[str]:
+    """Map one Rwanda "Final Diagnosis" string to shared SNOMED codes.
+
+    Example: ``"NSR + SVC"`` -> ``["426783006", "284470004"]``. Parts with no
+    shared label are ignored.
+    """
+    codes = []
+    for part in str(text).split("+"):
+        key = part.strip().lower().replace(" ", "")
+        if key in RWANDA_COMPONENT_TO_SNOMED:
+            codes.append(RWANDA_COMPONENT_TO_SNOMED[key])
+    return codes
+
+
+# Codes that the CinC 2020/2021 Challenge scores as the same diagnosis.
+# Each code on the left is replaced by the code on the right before matching.
 EQUIVALENT_SNOMED: dict[str, str] = {
     "733534002": "164909002",  # CLBBB scored as LBBB
     "713427006": "59118001",  # CRBBB scored as RBBB
@@ -65,19 +95,27 @@ EQUIVALENT_SNOMED: dict[str, str] = {
 
 
 def canonical_snomed(code: str) -> str:
+    """Return the code that ``code`` is scored as (itself if it has no equivalent)."""
     code = str(code).strip()
     return EQUIVALENT_SNOMED.get(code, code)
 
 
 def shared_snomed_table(cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """The shared label list from the config (``snomed_shared``): name, SNOMED code and equivalents."""
     return list(cfg["snomed_shared"])
 
 
 def shared_label_names(cfg: dict[str, Any]) -> list[str]:
+    """Just the names of the shared labels, in column order."""
     return [row["name"] for row in shared_snomed_table(cfg)]
 
 
 def codes_to_multihot(codes: Iterable[str], label_rows: list[dict[str, Any]]) -> list[int]:
+    """Turn a list of SNOMED codes into a 0/1 vector over ``label_rows``.
+
+    A column is 1 if any of the record's codes matches that column's code or
+    one of its listed equivalents.
+    """
     canon = {canonical_snomed(c) for c in codes}
     vec = []
     for row in label_rows:
@@ -87,6 +125,7 @@ def codes_to_multihot(codes: Iterable[str], label_rows: list[dict[str, Any]]) ->
 
 
 def scp_dict_to_snomed(scp_codes: dict[str, Any]) -> list[str]:
+    """PTB-XL SCP statements -> SNOMED codes (unmapped statements are dropped)."""
     out = []
     for key in scp_codes:
         if key in SCP_TO_SNOMED:
@@ -95,6 +134,7 @@ def scp_dict_to_snomed(scp_codes: dict[str, Any]) -> list[str]:
 
 
 def scp_dict_to_superclasses(scp_codes: dict[str, Any], agg_map: dict[str, str]) -> list[str]:
+    """PTB-XL SCP statements -> sorted list of diagnostic superclasses."""
     classes = []
     for key in scp_codes:
         if key in agg_map:

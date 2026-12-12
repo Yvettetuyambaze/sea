@@ -7,12 +7,14 @@ from pathlib import Path
 
 
 def _is_dir(path: Path) -> bool:
+    """``path.is_dir()`` that returns False instead of raising on network-drive errors."""
     try:
         return path.is_dir()
     except OSError:
         return False
 
 
+# Folders with thousands of waveform files; never search inside them (too slow).
 SKIP_DIR_NAMES = {
     "files",
     "records100",
@@ -25,6 +27,7 @@ SKIP_DIR_NAMES = {
 
 
 def walk_dirs(root: Path, max_depth: int = 4) -> list[Path]:
+    """List ``root`` and its sub-folders up to ``max_depth`` levels down."""
     root = Path(root)
     found = [root]
     if not _is_dir(root):
@@ -46,6 +49,7 @@ def walk_dirs(root: Path, max_depth: int = 4) -> list[Path]:
 
 
 def find_file(root: Path, name: str, max_depth: int = 4) -> Path | None:
+    """Find the first file called ``name`` (case-insensitive) under ``root``."""
     target = name.lower()
     for folder in walk_dirs(root, max_depth=max_depth):
         try:
@@ -58,6 +62,7 @@ def find_file(root: Path, name: str, max_depth: int = 4) -> Path | None:
 
 
 def find_ptbxl_root(root: Path) -> Path | None:
+    """Folder that contains ``ptbxl_database.csv``, or None."""
     csv = find_file(root, "ptbxl_database.csv")
     if csv is None:
         return None
@@ -65,6 +70,7 @@ def find_ptbxl_root(root: Path) -> Path | None:
 
 
 def find_mimic_root(root: Path) -> Path | None:
+    """Folder that contains the MIMIC-IV-ECG tables, or None."""
     csv = find_file(root, "record_list.csv")
     if csv is None:
         csv = find_file(root, "machine_measurements.csv")
@@ -74,6 +80,11 @@ def find_mimic_root(root: Path) -> Path | None:
 
 
 def find_chapman_root(root: Path) -> Path | None:
+    """Folder that holds Chapman data: a Diagnostics table, or WFDB ``JS*.hea`` headers.
+
+    Chapman record names start with "JS". Challenge releases split them into
+    g1, g2, ... sub-folders, in which case the parent folder is returned.
+    """
     root = Path(root)
     named = []
     for folder in walk_dirs(root, max_depth=5):
@@ -103,6 +114,7 @@ def find_chapman_root(root: Path) -> Path | None:
 
 
 def find_zip(root: Path, needles: tuple[str, ...]) -> Path | None:
+    """Largest .zip / .tar.gz under ``root`` whose name contains one of ``needles``."""
     root = Path(root)
     matches: list[Path] = []
     for folder in walk_dirs(root, max_depth=3):
@@ -125,6 +137,7 @@ def find_zip(root: Path, needles: tuple[str, ...]) -> Path | None:
 
 
 def zip_member_root(names: list[str]) -> str:
+    """Common top-level folder inside a zip (e.g. ``"ptb-xl-1.0.3/"``), or ``""``."""
     if not names:
         return ""
     first = names[0].replace("\\", "/")
@@ -135,6 +148,7 @@ def zip_member_root(names: list[str]) -> str:
 
 
 def list_zip_names(zip_path: Path) -> list[str]:
+    """All member names inside a zip file."""
     with zipfile.ZipFile(zip_path) as archive:
         return archive.namelist()
 

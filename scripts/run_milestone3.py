@@ -15,11 +15,13 @@ PY = sys.executable
 
 
 def run(cmd: list[str]) -> None:
+    """Run one of the other scripts as a subprocess; stop if it fails."""
     print("\n==>", " ".join(cmd), flush=True)
     subprocess.run(cmd, check=True, cwd=ROOT)
 
 
 def main() -> None:
+    """Full pipeline: (optional download) -> M2 benchmark -> PTB-XL SNOMED source -> OOD + adaptation per target."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default=None)
     parser.add_argument("--skip-download", action="store_true", default=True)
@@ -55,6 +57,7 @@ def main() -> None:
     if not args.skip_m2:
         run([PY, "scripts/run_milestone2.py", *extra])
 
+    # Source model on the 10 shared SNOMED labels (the model every target is compared against).
     run([PY, "scripts/train_source.py", "--dataset", "ptbxl", "--task", "snomed_shared", *extra])
     ckpt = Path(args.output_dir or "results") / "checkpoints" / "ptbxl_snomed_shared.pt"
     if args.output_dir is None:

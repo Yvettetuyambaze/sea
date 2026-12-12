@@ -8,6 +8,7 @@ from typing import Any, Iterable
 
 import matplotlib
 
+# Non-interactive backend: figures are written to files, no window needed.
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
@@ -28,12 +29,14 @@ plt.rcParams.update(
 
 
 def figure_dir(output_dir: str | Path) -> Path:
+    """``<output_dir>/figures``, created if missing."""
     path = Path(output_dir) / "figures"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def _save(fig: plt.Figure, path: Path) -> Path:
+    """Save a figure as PNG (140 dpi), close it and print the path."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fig.tight_layout()
     fig.savefig(path, dpi=140)
@@ -43,6 +46,7 @@ def _save(fig: plt.Figure, path: Path) -> Path:
 
 
 def plot_pipeline_board(status: dict[str, str], output_dir: str | Path) -> Path:
+    """Coloured status board of the pipeline steps (done / running / failed / pending)."""
     steps = [
         "1 Download / extract",
         "2 Label inventory",
@@ -75,6 +79,7 @@ def plot_pipeline_board(status: dict[str, str], output_dir: str | Path) -> Path:
 
 
 def plot_label_prevalence(names: Iterable[str], rates: np.ndarray, title: str, path: Path) -> Path:
+    """Bar chart of the share of records that carry each label."""
     names = list(names)
     fig, ax = plt.subplots(figsize=(8, 3.6))
     ax.bar(names, rates.tolist())
@@ -87,6 +92,7 @@ def plot_label_prevalence(names: Iterable[str], rates: np.ndarray, title: str, p
 
 
 def plot_example_ecg(x: np.ndarray, fs: float, path: Path, title: str = "Example 12-lead window (10 s, 100 Hz)") -> Path:
+    """Plot one preprocessed 12-lead window in a 6 x 2 grid."""
     leads = ["I", "II", "III", "aVR", "aVL", "aVF", "V1", "V2", "V3", "V4", "V5", "V6"]
     t = np.arange(x.shape[1]) / fs
     fig, axes = plt.subplots(6, 2, figsize=(10, 8), sharex=True)
@@ -101,28 +107,51 @@ def plot_example_ecg(x: np.ndarray, fs: float, path: Path, title: str = "Example
 
 
 def plot_training_history(history: list[dict[str, Any]], path: Path, title: str) -> Path:
+    """Validation AUROC, Brier and ECE per epoch, with the best epoch marked."""
     if not history:
         return path
     epochs = [h["epoch"] for h in history]
-    fig, axes = plt.subplots(1, 3, figsize=(11, 3.4))
-    axes[0].plot(epochs, [h["macro_auroc"] for h in history], marker="o")
-    axes[0].set_title("Validation macro-AUROC")
-    axes[0].set_xlabel("Epoch")
-    axes[0].set_ylabel("AUROC")
-    axes[0].set_ylim(0.45, 1.0)
-    axes[1].plot(epochs, [h["brier"] for h in history], marker="o", color="C1")
-    axes[1].set_title("Validation Brier score")
-    axes[1].set_xlabel("Epoch")
-    axes[1].set_ylabel("Brier")
-    axes[2].plot(epochs, [h["ece"] for h in history], marker="o", color="C2")
-    axes[2].set_title("Validation ECE")
-    axes[2].set_xlabel("Epoch")
-    axes[2].set_ylabel("ECE")
+    aurocs = [h["macro_auroc"] for h in history]
+    briers = [h["brier"] for h in history]
+    eces = [h["ece"] for h in history]
+    # (title, y-label, values, higher-is-better?, colour, y-min, y-max) for each panel.
+    specs = [
+        ("Validation macro-AUROC", "AUROC", aurocs, True, "C0", 0.45, 1.0),
+        ("Validation Brier score", "Brier", briers, False, "C1", None, None),
+        ("Validation ECE", "ECE", eces, False, "C2", None, None),
+    ]
+    fig, axes = plt.subplots(1, 3, figsize=(12.6, 3.6))
+    for ax, (ttl, ylabel, vals, maximize, color, ymin, ymax) in zip(axes, specs):
+        ax.plot(epochs, vals, marker="o", color=color)
+        ax.set_title(ttl)
+        ax.set_xlabel("Epoch")
+        ax.set_ylabel(ylabel)
+        if ymin is not None:
+            ax.set_ylim(ymin, ymax)
+        best_i = int(np.argmax(vals) if maximize else np.argmin(vals))
+        best_ep = epochs[best_i]
+        best_v = vals[best_i]
+        ax.axhline(best_v, color=color, ls="--", lw=1, alpha=0.65)
+        ax.scatter([best_ep], [best_v], s=55, zorder=5, color=color, edgecolors="k", linewidths=0.6)
+        direction = "higher better" if maximize else "lower better"
+        ax.text(
+            0.03 if maximize else 0.97,
+            0.07 if maximize else 0.93,
+            f"Best {best_v:.3f}  ·  epoch {best_ep}\n({direction})",
+            transform=ax.transAxes,
+            ha="left" if maximize else "right",
+            va="bottom" if maximize else "top",
+            fontsize=8.5,
+            color=color,
+            fontweight="bold",
+            bbox={"boxstyle": "round,pad=0.25", "facecolor": "white", "edgecolor": color, "alpha": 0.92},
+        )
     fig.suptitle(title)
     return _save(fig, path)
 
 
 def plot_m2_vs_table2(point: float, ci_low: float, ci_high: float, path: Path) -> Path:
+    """Compare our PTB-XL superclass AUROC (with CI) to the 0.92-0.93 band in Strodthoff et al. Table 2."""
     fig, ax = plt.subplots(figsize=(6.2, 3.6))
     ax.bar(["This run"], [point], yerr=[[point - ci_low], [ci_high - point]], capsize=6, color="C0")
     ax.axhspan(0.92, 0.93, color="C2", alpha=0.25, label="Table 2 band 0.92–0.93")
@@ -135,6 +164,7 @@ def plot_m2_vs_table2(point: float, ci_low: float, ci_high: float, path: Path) -
 
 
 def plot_per_class_auroc(names: list[str], aucs: dict[str, float], path: Path, title: str) -> Path:
+    """Bar chart of AUROC per label, with the 0.5 chance line."""
     vals = [aucs.get(n, float("nan")) for n in names]
     fig, ax = plt.subplots(figsize=(8, 3.6))
     ax.bar(names, vals)
@@ -149,6 +179,7 @@ def plot_per_class_auroc(names: list[str], aucs: dict[str, float], path: Path, t
 
 
 def plot_id_vs_ood(rows: list[dict[str, Any]], path: Path) -> Path:
+    """Bar chart: in-distribution AUROC next to unadapted out-of-distribution AUROC."""
     labels = [r["label"] for r in rows]
     vals = [r["auroc"] for r in rows]
     fig, ax = plt.subplots(figsize=(7.5, 3.8))
@@ -163,6 +194,10 @@ def plot_id_vs_ood(rows: list[dict[str, Any]], path: Path) -> Path:
 
 
 def plot_adaptation_curves(csv_path: Path, out_dir: Path, source: str, target: str) -> list[Path]:
+    """One figure per metric: mean +/- SD over repeats vs label budget P, per method.
+
+    The dashed line is the unadapted model, so the gap shows what adaptation adds.
+    """
     frame = pd.read_csv(csv_path)
     written = []
     metric_titles = {
@@ -194,7 +229,42 @@ def plot_adaptation_curves(csv_path: Path, out_dir: Path, source: str, target: s
     return written
 
 
+def plot_record_vs_patient_ci(rows: list[dict[str, Any]], path: Path) -> Path:
+    """Error bars: record bootstrap vs patient bootstrap for the same logits."""
+    pairs = {}
+    for row in rows:
+        stem = str(row["tag"]).replace("_record", "").replace("_patient", "")
+        pairs.setdefault(stem, {})[row["bootstrap_level"]] = row
+    labels = list(pairs)
+    fig, ax = plt.subplots(figsize=(7.2, 3.8))
+    x = np.arange(len(labels))
+    width = 0.32
+    for i, level in enumerate(("record", "patient")):
+        points, yerr = [], []
+        for stem in labels:
+            auroc = pairs[stem][level]["macro_auroc"]
+            points.append(auroc["point"])
+            yerr.append([auroc["point"] - auroc["ci_low"], auroc["ci_high"] - auroc["point"]])
+        yerr = np.asarray(yerr).T
+        ax.errorbar(
+            x + (i - 0.5) * width,
+            points,
+            yerr=yerr,
+            fmt="o",
+            capsize=4,
+            label=f"{level}-level 95% CI",
+        )
+    ax.set_xticks(x)
+    ax.set_xticklabels([s.replace("ptbxl_", "").replace("_id", "") for s in labels], rotation=0)
+    ax.set_ylabel("Macro-AUROC")
+    ax.set_ylim(0.88, 1.0)
+    ax.set_title("PTB-XL ID: record vs patient bootstrap")
+    ax.legend()
+    return _save(fig, path)
+
+
 def eval_per_class_figure(npz_path: Path, names: list[str], png_path: Path, title: str) -> Path | None:
+    """Per-label AUROC figure from a saved .npz of labels and logits."""
     if not npz_path.exists():
         return None
     payload = np.load(npz_path)
@@ -206,6 +276,7 @@ def eval_per_class_figure(npz_path: Path, names: list[str], png_path: Path, titl
 
 
 def write_html_index(output_dir: str | Path) -> Path:
+    """Write ``figures/index.html``, a single page that shows every PNG in the folder."""
     fig_dir = figure_dir(output_dir)
     images = sorted(fig_dir.glob("*.png"))
     rows = []
@@ -221,6 +292,7 @@ def write_html_index(output_dir: str | Path) -> Path:
 
 
 def maybe_plot_history_file(train_json: Path, png_path: Path, title: str) -> Path | None:
+    """Re-plot training curves from a saved ``<tag>_train.json`` if it exists."""
     if not train_json.exists():
         return None
     payload = json.loads(train_json.read_text(encoding="utf-8"))

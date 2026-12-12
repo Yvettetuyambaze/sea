@@ -30,12 +30,14 @@ from sea.data.datasets import (
 from sea.data.labels import EQUIVALENT_SNOMED, SCP_TO_SNOMED, SUPERCLASS_LABELS, canonical_snomed
 from sea.viz import figure_dir, write_html_index
 
+# Short names of the 10 shared labels, in config order.
 SNOMED_NAMES = ["AF", "IAVB", "LBBB", "RBBB", "NSR", "PAC", "SB", "STach", "TAb", "LAD"]
 ACCENT = "#1f4e5f"
 COLORS = ["#1f4e5f", "#c47b2b", "#2f6b4f"]
 
 
 def wilson_ci(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    """95% Wilson score interval for a proportion k / n (better than the normal one for rare labels)."""
     if n <= 0:
         return (float("nan"), float("nan"))
     p = k / n
@@ -46,6 +48,7 @@ def wilson_ci(k: int, n: int, z: float = 1.96) -> tuple[float, float]:
 
 
 def js_divergence(p: np.ndarray, q: np.ndarray, eps: float = 1e-12) -> float:
+    """Jensen-Shannon divergence between two label distributions (0 = identical)."""
     p = np.clip(p, eps, 1.0)
     q = np.clip(q, eps, 1.0)
     p = p / p.sum()
@@ -55,6 +58,10 @@ def js_divergence(p: np.ndarray, q: np.ndarray, eps: float = 1e-12) -> float:
 
 
 def summarize_multihot(name: str, y: np.ndarray, label_names: list[str]) -> dict:
+    """Counts, prevalence (with Wilson CI) and labels-per-record for one dataset's label matrix.
+
+    A label is "scorable" only if the dataset has both positives and negatives.
+    """
     n, c = y.shape
     counts = y.sum(axis=0).astype(int)
     prev = counts / max(n, 1)
@@ -87,6 +94,11 @@ def summarize_multihot(name: str, y: np.ndarray, label_names: list[str]) -> dict
 
 
 def pair_tests(a: dict, b: dict) -> list[dict]:
+    """Per label, test whether prevalence differs between two datasets.
+
+    Uses a chi-square test on the 2x2 positives/negatives table and reports
+    Cramer's V as the effect size. Skipped when a cell is zero.
+    """
     out = []
     na, nb = a["n"], b["n"]
     for ra, rb in zip(a["labels"], b["labels"]):
@@ -119,6 +131,7 @@ def pair_tests(a: dict, b: dict) -> list[dict]:
 
 
 def ptbxl_superclass_and_scp(root: Path) -> dict:
+    """PTB-XL label inventory: superclass matrix and which SCP statements map to SNOMED or not."""
     db = pd.read_csv(root / "ptbxl_database.csv", index_col="ecg_id")
     db.scp_codes = db.scp_codes.apply(ast.literal_eval)
     agg = pd.read_csv(root / "scp_statements.csv", index_col=0)
@@ -185,6 +198,7 @@ def ptbxl_superclass_and_scp(root: Path) -> dict:
 
 
 def challenge_code_inventory(root: Path, shared_codes: set[str]) -> dict:
+    """Count every SNOMED code in a Challenge folder and how many are kept vs dropped by the harmonisation."""
     heas = sorted(Path(root).rglob("*.hea"))
     raw = Counter()
     kept = Counter()
@@ -227,6 +241,7 @@ def challenge_code_inventory(root: Path, shared_codes: set[str]) -> dict:
 
 
 def waveform_missing(cache_path: Path, sample: int = 400) -> dict:
+    """Check a sample of the cached signal array for NaN / inf values and all-zero leads."""
     if not cache_path.exists():
         return {"exists": False, "path": str(cache_path)}
     arr = np.load(cache_path, mmap_mode="r")
@@ -428,6 +443,7 @@ def plot_missing_policy(stats: dict, path: Path) -> Path:
 
 
 def main() -> None:
+    """Build the label audit for PTB-XL, Chapman and Georgia: JSON in results/eval and figures 07-16."""
     cfg = load_config(ROOT / "configs" / "local.yaml").raw
     fig_dir = figure_dir(cfg.get("output_dir", "results"))
     shared_codes = {canonical_snomed(row["code"]) for row in cfg["snomed_shared"]}

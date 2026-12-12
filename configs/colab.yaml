@@ -29,6 +29,7 @@ train:
 eval:
   bootstrap_n: 1000
   ece_bins: 15
+  bootstrap_level: patient
 
 adaptation:
   percentages: [5, 10, 20, 30, 50]
@@ -56,6 +57,10 @@ datasets:
     root: /content/data/georgia
   cpsc:
     root: /content/data/cpsc
+  # CMU-RBC Rwanda cohort (private; 3 limb leads, 500 Hz). Batch_1 has the diagnosis sheet.
+  rwanda:
+    root: /content/data/rwanda
+    batch: Batch_1
   # Unused this term. Current scores are PTB-XL, Chapman, and Georgia only.
   mimic:
     root: /content/data/mimic-iv-ecg
