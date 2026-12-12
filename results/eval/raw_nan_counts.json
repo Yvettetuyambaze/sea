@@ -1,0 +1,32 @@
+{
+  "ptbxl": {
+    "records": 21799,
+    "readable": 21799,
+    "unreadable": 0,
+    "records_with_nan": 0,
+    "records_with_inf": 0,
+    "nan_values": 0,
+    "inf_values": 0,
+    "values_checked": 261588000
+  },
+  "chapman": {
+    "records": 10237,
+    "readable": 10237,
+    "unreadable": 0,
+    "records_with_nan": 0,
+    "records_with_inf": 0,
+    "nan_values": 0,
+    "inf_values": 0,
+    "values_checked": 614220000
+  },
+  "georgia": {
+    "records": 10334,
+    "readable": 10334,
+    "unreadable": 0,
+    "records_with_nan": 6,
+    "records_with_inf": 0,
+    "nan_values": 68,
+    "inf_values": 0,
+    "values_checked": 618480000
+  }
+}

@@ -1,0 +1,152 @@
+{
+  "source": "chapman",
+  "task": "snomed_shared",
+  "splits": {
+    "train": 7167,
+    "val": 1023,
+    "test": 2047,
+    "protocol": "random 70/10/20 seed 42"
+  },
+  "id": {
+    "n": 2047,
+    "n_groups": 2047,
+    "bootstrap_level": "patient",
+    "metrics": {
+      "macro_auroc": {
+        "point": 0.968872239818913,
+        "mean": 0.9688401923192411,
+        "ci_low": 0.9620511371936581,
+        "ci_high": 0.9749014444608304
+      },
+      "brier": {
+        "point": 0.03246616572141647,
+        "mean": 0.03246931965462863,
+        "ci_low": 0.030396160436794162,
+        "ci_high": 0.0345861273817718
+      },
+      "ece": {
+        "point": 0.03176068575876712,
+        "mean": 0.031761938479127096,
+        "ci_low": 0.02926567520831157,
+        "ci_high": 0.03415381306050916
+      }
+    },
+    "chance_test": {
+      "chance": 0.5,
+      "p_boot": 0.0,
+      "significant": true,
+      "ci_excludes_chance": true
+    }
+  },
+  "ood": {
+    "ptbxl": {
+      "n": 21799,
+      "n_groups": 18869,
+      "bootstrap_level": "patient",
+      "metrics": {
+        "macro_auroc": {
+          "point": 0.9402241727445153,
+          "mean": 0.9402438355126631,
+          "ci_low": 0.9372737823510684,
+          "ci_high": 0.9432474203082658
+        },
+        "brier": {
+          "point": 0.09607217460870743,
+          "mean": 0.09608953036367893,
+          "ci_low": 0.09475301299244165,
+          "ci_high": 0.09755651131272317
+        },
+        "ece": {
+          "point": 0.09028496988749526,
+          "mean": 0.09030588646975195,
+          "ci_low": 0.08888522898789145,
+          "ci_high": 0.09183168187212762
+        }
+      },
+      "chance_test": {
+        "chance": 0.5,
+        "p_boot": 0.0,
+        "significant": true,
+        "ci_excludes_chance": true
+      }
+    },
+    "georgia": {
+      "n": 10334,
+      "n_groups": 10334,
+      "bootstrap_level": "patient",
+      "metrics": {
+        "macro_auroc": {
+          "point": 0.9120559665637351,
+          "mean": 0.9120727793540157,
+          "ci_low": 0.9085704624939696,
+          "ci_high": 0.9158786531052334
+        },
+        "brier": {
+          "point": 0.09727804362773895,
+          "mean": 0.09726317930221558,
+          "ci_low": 0.09568519182503224,
+          "ci_high": 0.09889118168503046
+        },
+        "ece": {
+          "point": 0.09605891202959117,
+          "mean": 0.09602659316435706,
+          "ci_low": 0.09408879081638967,
+          "ci_high": 0.09787617977756106
+        }
+      },
+      "chance_test": {
+        "chance": 0.5,
+        "p_boot": 0.0,
+        "significant": true,
+        "ci_excludes_chance": true
+      }
+    }
+  },
+  "adaptation": {
+    "ptbxl": {
+      "macro_auroc_mean": {
+        "unadapted": {
+          "0": 0.9408985728438376
+        },
+        "temperature_scaling": {
+          "5": 0.9408986074275921,
+          "10": 0.9408985940631986,
+          "20": 0.940898606720965,
+          "30": 0.9408986047137666,
+          "50": 0.9408986049560664
+        },
+        "linear_probe": {
+          "5": 0.9502814567353906,
+          "10": 0.9515720327700323,
+          "20": 0.9548807790896541,
+          "30": 0.9567348421103732,
+          "50": 0.9582687725333313
+        }
+      },
+      "pmin_auroc_lp": 5.0
+    },
+    "georgia": {
+      "macro_auroc_mean": {
+        "unadapted": {
+          "0": 0.91122193396954
+        },
+        "temperature_scaling": {
+          "5": 0.9112219625390748,
+          "10": 0.9112219625390747,
+          "20": 0.9112219625390748,
+          "30": 0.9112219625390747,
+          "50": 0.9112219625390748
+        },
+        "linear_probe": {
+          "5": 0.9203750838560845,
+          "10": 0.926664533085907,
+          "20": 0.9301097659128649,
+          "30": 0.9316534865743259,
+          "50": 0.9337848495406755
+        }
+      },
+      "pmin_auroc_lp": 5.0
+    }
+  },
+  "notes": "Chapman source can learn TAb and LAD (unlike PTB-XL). P_min is first consecutive grid step with |dM|<tau. Do not quote *_quick files."
+}

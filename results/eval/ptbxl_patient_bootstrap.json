@@ -1,0 +1,122 @@
+[
+  {
+    "tag": "ptbxl_superclass_id_record",
+    "bootstrap_level": "record",
+    "n": 2198,
+    "n_groups": 2198,
+    "macro_auroc": {
+      "point": 0.9123094892658818,
+      "mean": 0.9124845599494199,
+      "ci_low": 0.9050045580869253,
+      "ci_high": 0.9195552478278761
+    },
+    "brier": {
+      "point": 0.10318360477685928,
+      "mean": 0.10307432099431753,
+      "ci_low": 0.09826265051960945,
+      "ci_high": 0.10794348325580358
+    },
+    "ece": {
+      "point": 0.07658904760438709,
+      "mean": 0.07653902172774045,
+      "ci_low": 0.07244887688768362,
+      "ci_high": 0.08093499903042153
+    },
+    "chance_test": {
+      "chance": 0.5,
+      "p_boot": 0.0,
+      "significant": true,
+      "ci_excludes_chance": true
+    }
+  },
+  {
+    "tag": "ptbxl_superclass_id_patient",
+    "bootstrap_level": "patient",
+    "n": 2198,
+    "n_groups": 1904,
+    "macro_auroc": {
+      "point": 0.9123094892658818,
+      "mean": 0.9122727808400569,
+      "ci_low": 0.9044826755577194,
+      "ci_high": 0.919751654345809
+    },
+    "brier": {
+      "point": 0.10318360477685928,
+      "mean": 0.1033390267342329,
+      "ci_low": 0.09806485138833523,
+      "ci_high": 0.10834150072187185
+    },
+    "ece": {
+      "point": 0.07658904760438709,
+      "mean": 0.07678680554258692,
+      "ci_low": 0.07219100102212576,
+      "ci_high": 0.08124581122265176
+    },
+    "chance_test": {
+      "chance": 0.5,
+      "p_boot": 0.0,
+      "significant": true,
+      "ci_excludes_chance": true
+    }
+  },
+  {
+    "tag": "ptbxl_snomed_shared_id_record",
+    "bootstrap_level": "record",
+    "n": 2198,
+    "n_groups": 2198,
+    "macro_auroc": {
+      "point": 0.9537325472530689,
+      "mean": 0.9537366105166115,
+      "ci_low": 0.9431259735773416,
+      "ci_high": 0.9626270485062501
+    },
+    "brier": {
+      "point": 0.031348563730716705,
+      "mean": 0.031348770432174204,
+      "ci_low": 0.029420918319374323,
+      "ci_high": 0.033422000147402285
+    },
+    "ece": {
+      "point": 0.03305151785329917,
+      "mean": 0.03309912972765352,
+      "ci_low": 0.030945435736448302,
+      "ci_high": 0.03525623059132512
+    },
+    "chance_test": {
+      "chance": 0.5,
+      "p_boot": 0.0,
+      "significant": true,
+      "ci_excludes_chance": true
+    }
+  },
+  {
+    "tag": "ptbxl_snomed_shared_id_patient",
+    "bootstrap_level": "patient",
+    "n": 2198,
+    "n_groups": 1904,
+    "macro_auroc": {
+      "point": 0.9537325472530689,
+      "mean": 0.9536682071557974,
+      "ci_low": 0.9436641840355549,
+      "ci_high": 0.9615884154854601
+    },
+    "brier": {
+      "point": 0.031348563730716705,
+      "mean": 0.031383796473965046,
+      "ci_low": 0.0293089437764138,
+      "ci_high": 0.03338100556284189
+    },
+    "ece": {
+      "point": 0.03305151785329917,
+      "mean": 0.033101405524654764,
+      "ci_low": 0.03098897032450916,
+      "ci_high": 0.03540474770894528
+    },
+    "chance_test": {
+      "chance": 0.5,
+      "p_boot": 0.0,
+      "significant": true,
+      "ci_excludes_chance": true
+    }
+  }
+]

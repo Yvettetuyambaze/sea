@@ -1,0 +1,31 @@
+{
+  "n": 633,
+  "n_groups": 633,
+  "bootstrap_level": "patient",
+  "metrics": {
+    "macro_auroc": {
+      "point": 0.5867936389226917,
+      "mean": 0.5860435590493505,
+      "ci_low": 0.5331455430548495,
+      "ci_high": 0.6393689837411299
+    },
+    "brier": {
+      "point": 0.3046654760837555,
+      "mean": 0.3048922465145588,
+      "ci_low": 0.2989063896238804,
+      "ci_high": 0.3115730158984661
+    },
+    "ece": {
+      "point": 0.34699355359902784,
+      "mean": 0.34728677442424943,
+      "ci_low": 0.3409849705965895,
+      "ci_high": 0.3540169128059743
+    }
+  },
+  "chance_test": {
+    "chance": 0.5,
+    "p_boot": 0.0,
+    "significant": true,
+    "ci_excludes_chance": true
+  }
+}
